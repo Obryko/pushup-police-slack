@@ -10,12 +10,15 @@ import {
 } from "../lib/messages.ts";
 import { getRecord, putRecord } from "../lib/store.ts";
 import {
+  BOARD_PAGE_SIZE,
+  type BoardFilter,
   judgeSpell,
   lateMinutes,
   newSpell,
   reportArrival,
+  selectSpells,
 } from "../lib/spells.ts";
-import type { Spell } from "../lib/types.ts";
+import type { Fine, Spell } from "../lib/types.ts";
 import type { Feature, FeatureActionContext } from "./types.ts";
 import {
   fail,
@@ -28,16 +31,76 @@ import {
 
 const SPELLS = "spells";
 const FINES = "fines";
+type BoardView = { filter: BoardFilter; offset: number };
+const FILTER_LABEL: Record<BoardFilter, string> = {
+  all: "🔮 All active",
+  mine: "🙋 My spells",
+  judge: "⚖️ Awaiting judgment",
+};
+// The board's tab and page live in private_metadata so button clicks can redraw the same view.
+function boardView(ctx: FeatureActionContext): BoardView {
+  try {
+    const m = JSON.parse(ctx.body.view?.private_metadata ?? "{}");
+    return {
+      filter: m.filter in FILTER_LABEL ? m.filter : "all",
+      offset: Number.isSafeInteger(m.offset) && m.offset > 0 ? m.offset : 0,
+    };
+  } catch {
+    return { filter: "all", offset: 0 };
+  }
+}
 function board(
   ctx: Pick<FeatureActionContext, "channel_id" | "user_id">,
   spells: Spell[],
+  view: BoardView = { filter: "all", offset: 0 },
 ) {
-  const active = spells.filter((spell) => spell.status === "ACTIVE").slice(
-    0,
-    10,
+  const { filter } = view;
+  const selected = selectSpells(spells, filter, ctx.user_id);
+  const offset = Math.min(
+    view.offset,
+    Math.floor(Math.max(0, selected.length - 1) / BOARD_PAGE_SIZE) *
+      BOARD_PAGE_SIZE,
   );
+  const active = selected.slice(offset, offset + BOARD_PAGE_SIZE);
+  const option = (f: BoardFilter) => ({
+    text: {
+      type: "plain_text",
+      text: `${FILTER_LABEL[f]} (${
+        selectSpells(spells, f, ctx.user_id).length
+      })`,
+    },
+    value: f,
+  });
+  const nav = [
+    ...(offset > 0
+      ? [{
+        type: "button",
+        text: { type: "plain_text", text: "‹ Newer" },
+        action_id: "spell_newer",
+        value: String(offset - BOARD_PAGE_SIZE),
+      }]
+      : []),
+    ...(offset + BOARD_PAGE_SIZE < selected.length
+      ? [{
+        type: "button",
+        text: { type: "plain_text", text: "Older ›" },
+        action_id: "spell_older",
+        value: String(offset + BOARD_PAGE_SIZE),
+      }]
+      : []),
+  ];
   const blocks: Record<string, unknown>[] = active.length === 0
-    ? [{ type: "section", text: { type: "mrkdwn", text: EMPTY_BOARD } }]
+    ? [{
+      type: "section",
+      text: {
+        type: "mrkdwn",
+        text: filter === "all"
+          ? EMPTY_BOARD
+          : filter === "mine"
+          ? "🔮 You have no active spells."
+          : "⚖️ No arrivals are awaiting judgment.",
+      },
+    }]
     : active.flatMap((spell) => {
       const epoch = Math.floor(new Date(spell.eta).getTime() / 1000);
       const late = lateMinutes(spell);
@@ -91,25 +154,59 @@ function board(
     });
   return {
     type: "modal",
-    private_metadata: meta(ctx),
+    private_metadata: meta(ctx, { filter, offset }),
     title: { type: "plain_text", text: "Spell Board" },
     close: { type: "plain_text", text: "Close" },
-    blocks,
+    blocks: [
+      {
+        type: "actions",
+        elements: [{
+          type: "static_select",
+          action_id: "spell_filter",
+          initial_option: option(filter),
+          options: (Object.keys(FILTER_LABEL) as BoardFilter[]).map(option),
+        }],
+      },
+      ...blocks,
+      ...(nav.length ? [{ type: "actions", elements: nav }] : []),
+      ...(selected.length > BOARD_PAGE_SIZE
+        ? [{
+          type: "context",
+          elements: [{
+            type: "mrkdwn",
+            text: `Showing ${offset + 1}–${
+              offset + active.length
+            } of ${selected.length}, ${
+              filter === "judge" ? "longest waiting" : "newest ETA"
+            } first`,
+          }],
+        }]
+        : []),
+    ],
   };
 }
-async function refresh(ctx: FeatureActionContext) {
+async function refresh(
+  ctx: FeatureActionContext,
+  view: BoardView = boardView(ctx),
+) {
   try {
     await ctx.client.views.update({
       view_id: ctx.body.view!.id,
       view: board(
         ctx,
         await queryChannel<Spell>(ctx.client, SPELLS, ctx.channel_id),
+        view,
       ),
     });
   } catch (error) {
     console.warn("Could not refresh Spell Board", error);
   }
 }
+const page = (ctx: FeatureActionContext) =>
+  refresh(ctx, {
+    filter: boardView(ctx).filter,
+    offset: Math.max(0, Number(ctx.body.actions[0]?.value) || 0),
+  });
 async function judge(
   ctx: FeatureActionContext,
   id: string,
@@ -118,6 +215,9 @@ async function judge(
   try {
     const spell = await getRecord<Spell>(ctx.client, SPELLS, id);
     if (!spell) throw new Error("Spell no longer exists.");
+    if (spell.status === "JUDGED") {
+      throw new Error("Another judge already decided this spell.");
+    }
     const now = new Date();
     const config = await loadConfig(ctx.client, ctx.channel_id);
     const fineId = `fine-${spell.id}`;
@@ -141,9 +241,13 @@ async function judge(
         now,
       })
       : undefined;
+    // Datastores have no conditional writes, so this is best effort: write, read back, and only
+    // act (fine, announce) if the stored decision is still ours.
     await putRecord(ctx.client, SPELLS, judged);
-    const saved = await getRecord<Spell>(ctx.client, SPELLS, id);
-    if (saved?.status !== "JUDGED" || saved.judge_id !== ctx.user_id) {
+    const mine = (s?: Spell) =>
+      s?.status === "JUDGED" && s.judge_id === ctx.user_id &&
+      s.decided_at === judged.decided_at;
+    if (!mine(await getRecord<Spell>(ctx.client, SPELLS, id))) {
       await tellUser(
         ctx.client,
         ctx.channel_id,
@@ -151,10 +255,16 @@ async function judge(
         "Another judge decided first.",
       );
     } else if (fine) {
+      if (await getRecord<Fine>(ctx.client, FINES, fine.id)) {
+        return await refresh(ctx); // double click: already fined and announced
+      }
       try {
         await putRecord(ctx.client, FINES, fine);
       } catch (error) {
-        await putRecord(ctx.client, SPELLS, spell);
+        // Undo only our own judgment; never overwrite another judge's decision with stale data.
+        if (mine(await getRecord<Spell>(ctx.client, SPELLS, id))) {
+          await putRecord(ctx.client, SPELLS, spell).catch(() => {});
+        }
         throw error;
       }
       await postMessage(
@@ -314,6 +424,23 @@ export const features: Feature[] = [
           );
         }
         await refresh(ctx);
+      },
+      async spell_filter(ctx) {
+        const picked = (ctx.body.actions[0] as {
+          selected_option?: { value: string };
+        }).selected_option?.value;
+        await refresh(ctx, {
+          filter: picked && picked in FILTER_LABEL
+            ? picked as BoardFilter
+            : "all",
+          offset: 0,
+        });
+      },
+      async spell_newer(ctx) {
+        await page(ctx);
+      },
+      async spell_older(ctx) {
+        await page(ctx);
       },
       async spell_waive(ctx) {
         const id = ctx.body.actions[0]?.value;

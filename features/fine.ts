@@ -3,7 +3,14 @@ import { fineIssued } from "../lib/messages.ts";
 import { getRecord, putRecord } from "../lib/store.ts";
 import type { Fine, Repayment } from "../lib/types.ts";
 import type { Feature } from "./types.ts";
-import { fail, loadConfig, meta, postMessage, queryChannel } from "./util.ts";
+import {
+  fail,
+  isChannelMember,
+  loadConfig,
+  meta,
+  postMessage,
+  queryChannel,
+} from "./util.ts";
 
 const numberValue = (value: string | null | undefined): number | undefined =>
   value == null || value === "" ? undefined : Number(value);
@@ -63,25 +70,6 @@ const fineView = (
     },
   ],
 });
-
-async function isChannelMember(
-  client: Parameters<Feature["open"]>[0]["client"],
-  channel: string,
-  user: string,
-): Promise<boolean> {
-  try {
-    let cursor: string | undefined;
-    do {
-      const response = await client.conversations.members({ channel, cursor });
-      if (!response.ok) return true;
-      if (response.members?.includes(user)) return true;
-      cursor = response.response_metadata?.next_cursor;
-    } while (cursor);
-    return false;
-  } catch {
-    return true;
-  }
-}
 
 export const features: Feature[] = [{
   label: "🚨 Issue Fine",

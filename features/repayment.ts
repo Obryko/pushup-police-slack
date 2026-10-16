@@ -1,4 +1,9 @@
-import { balanceOf, decideRepayment, newRepayment } from "../lib/ledger.ts";
+import {
+  balanceOf,
+  decideRepayment,
+  newRepayment,
+  validateEvidence,
+} from "../lib/ledger.ts";
 import {
   kmText,
   parseQuantity,
@@ -22,6 +27,7 @@ import type {
 } from "./types.ts";
 import {
   fail,
+  isChannelMember,
   loadConfig,
   meta,
   postMessage,
@@ -211,7 +217,9 @@ async function decide(
   });
   await putRecord(ctx.client, "repayments", result);
   const saved = await getRecord<Repayment>(ctx.client, "repayments", id);
-  return saved?.status === result.status && saved.reviewer_id === ctx.user_id
+  // Best effort only (no conditional writes): act only if the stored decision is still ours.
+  return saved?.status === result.status && saved.reviewer_id === ctx.user_id &&
+      saved.decided_at === result.decided_at
     ? saved
     : undefined;
 }
@@ -251,29 +259,61 @@ export const features: Feature[] = [
           | undefined;
         const evidenceType = values.evidence_type.evidence_type.selected_option
           ?.value as EvidenceType | undefined;
+        // Each step reports its error on the input the user needs to fix.
+        if (!exercise) {
+          return fail("exercise", new Error("Choose an exercise."));
+        }
+        if (!evidenceType) {
+          return fail("evidence_type", new Error("Choose an evidence type."));
+        }
+        const id = `repayment-${ctx.view.id}`;
+        let quantity: number;
         try {
-          if (!exercise) throw new Error("Choose an exercise.");
-          if (!evidenceType) throw new Error("Choose an evidence type.");
-          const id = `repayment-${ctx.view.id}`;
+          quantity = parseQuantity(exercise, values.amount.amount.value);
+        } catch (error) {
+          return fail("amount", error);
+        }
+        const evidenceBlock = evidenceType === "witness" ? "witness" : "url";
+        const evidenceValue = evidenceType === "witness"
+          ? values.witness?.witness?.selected_user ?? ""
+          : (values.url?.url?.value ?? "").trim();
+        try {
+          if (!evidenceValue) {
+            throw new Error(
+              evidenceType === "witness"
+                ? "Pick a witness."
+                : "Add the evidence URL.",
+            );
+          }
+          validateEvidence(evidenceType, evidenceValue, ctx.user_id);
+          if (
+            evidenceType === "witness" &&
+            !(await isChannelMember(ctx.client, ctx.channel_id, evidenceValue))
+          ) {
+            throw new Error("Witness must be a member of this channel.");
+          }
+        } catch (error) {
+          return fail(evidenceBlock, error);
+        }
+        try {
           if (await getRecord<Repayment>(ctx.client, "repayments", id)) {
-            return { response_action: "clear" };
+            return { response_action: "clear" as const };
           }
           const config = await loadConfig(ctx.client, ctx.channel_id);
           const [fines, repayments] = await Promise.all([
             queryChannel<Fine>(ctx.client, "fines", ctx.channel_id),
             queryChannel<Repayment>(ctx.client, "repayments", ctx.channel_id),
           ]);
+          // Remaining errors are about the amount (step, size, or more than the outstanding debt).
           const repayment = newRepayment({
             id,
             channel_id: ctx.channel_id,
             user_id: ctx.user_id,
             exercise,
-            quantity: parseQuantity(exercise, values.amount.amount.value ?? ""),
+            quantity,
             config,
             evidence_type: evidenceType,
-            evidence: evidenceType === "witness"
-              ? values.witness.witness.selected_user ?? ""
-              : values.url.url.value ?? "",
+            evidence: evidenceValue,
             fines,
             repayments,
             now: new Date(),
@@ -288,19 +328,9 @@ export const features: Feature[] = [
               seed: repayment.id,
             }),
           );
-          return { response_action: "clear" };
+          return { response_action: "clear" as const };
         } catch (error) {
-          const message = error instanceof Error
-            ? error.message
-            : String(error);
-          return fail(
-            message.includes("exercise")
-              ? "exercise"
-              : message.includes("evidence") || message.includes("Witness")
-              ? "evidence_type"
-              : "amount",
-            error,
-          );
+          return fail("amount", error);
         }
       },
     },

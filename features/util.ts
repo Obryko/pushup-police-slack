@@ -72,3 +72,23 @@ export const fail = (block_id: string, e: unknown) => ({
   response_action: "errors" as const,
   errors: { [block_id]: e instanceof Error ? e.message : String(e) },
 });
+
+// Fails open: if Slack can't tell us (missing scope, API error) the check is skipped.
+export async function isChannelMember(
+  client: SlackAPIClient,
+  channel: string,
+  user: string,
+): Promise<boolean> {
+  try {
+    let cursor: string | undefined;
+    do {
+      const response = await client.conversations.members({ channel, cursor });
+      if (!response.ok) return true;
+      if (response.members?.includes(user)) return true;
+      cursor = response.response_metadata?.next_cursor;
+    } while (cursor);
+    return false;
+  } catch {
+    return true;
+  }
+}

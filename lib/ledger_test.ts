@@ -2,6 +2,7 @@ import { assertEquals, assertThrows } from "@std/assert";
 import {
   balanceOf,
   decideRepayment,
+  MAX_AMOUNT,
   newFine,
   newRepayment,
   validatePushups,
@@ -64,14 +65,16 @@ Deno.test("newFine converts late minutes at 10 push-ups per minute", () => {
 });
 
 Deno.test("validatePushups rejects negative zero and non-integer values", () => {
-  for (const value of [-1, 0, 1.5, Number.MAX_SAFE_INTEGER + 1, 10001]) {
+  for (
+    const value of [-1, 0, 1.5, Number.MAX_SAFE_INTEGER + 1, MAX_AMOUNT + 1]
+  ) {
     assertThrows(
       () => validatePushups(value),
       Error,
-      "Amount must be positive whole number up to 10000.",
+      "Amount must be a positive whole number up to 100000000.",
     );
   }
-  assertEquals(validatePushups(10000), 10000);
+  assertEquals(validatePushups(MAX_AMOUNT), MAX_AMOUNT);
 });
 
 Deno.test("newFine rejects invalid fine inputs", () => {
@@ -263,11 +266,11 @@ Deno.test("newFine uses the supplied rate and validates amounts", () => {
     fine({ pushups: undefined, late_minutes: 3, per_minute: 7 }).pushups,
     21,
   );
-  for (const value of [-1, 0, 1.5, 10_001]) {
+  for (const value of [-1, 0, 1.5, MAX_AMOUNT + 1]) {
     assertThrows(
       () => validatePushups(value),
       Error,
-      "Amount must be positive whole number up to 10000.",
+      "Amount must be a positive whole number up to 100000000.",
     );
   }
 });
@@ -423,4 +426,39 @@ Deno.test("balance cannot become negative", () => {
     ]).outstanding,
     0,
   );
+});
+
+Deno.test("amount cap clears the largest valid rate-derived fines and repayments", () => {
+  // Max fine rate for an 11 minute delay (the old 10000 cap broke at 10 min).
+  assertEquals(
+    fine({ pushups: undefined, late_minutes: 11, per_minute: 1000 }).pushups,
+    11_000,
+  );
+  // A week late at the max rate.
+  assertEquals(
+    fine({ pushups: undefined, late_minutes: 10_080, per_minute: 1000 })
+      .pushups,
+    10_080_000,
+  );
+  // Largest accepted quantity at the cheapest rate (1 rep = 10 units) is repayable.
+  const config = { ...CONFIG, pushups_per_10: 1 };
+  const fines = [fine({ pushups: 10_000_000 })];
+  assertEquals(
+    newRepayment({
+      id: "R1",
+      channel_id: "C1",
+      user_id: "UDEBTOR",
+      exercise: "pushups",
+      quantity: 1_000_000,
+      config,
+      evidence_type: "link",
+      evidence: "https://example.com/proof",
+      fines,
+      repayments: [],
+      now: NOW,
+    }).pushups,
+    10_000_000,
+  );
+  assertThrows(() => fine({ pushups: MAX_AMOUNT + 1 }), Error, "up to");
+  assertEquals(fine({ pushups: MAX_AMOUNT }).pushups, MAX_AMOUNT);
 });

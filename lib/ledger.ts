@@ -8,7 +8,9 @@ import {
   type Repayment,
 } from "./types.ts";
 
-const MAX_PUSHUPS = 10_000;
+// Largest single fine or repayment, in currency units. Must clear the biggest valid rate-derived amounts:
+// 1000/min x 100000 min late, and parseQuantity's 1,000,000 reps at the cheapest rate (10 units per rep).
+export const MAX_AMOUNT = 100_000_000;
 
 type NewFineInput = {
   id: string;
@@ -50,9 +52,11 @@ type RepaymentDecision = {
 export function validatePushups(n: unknown): number {
   if (
     typeof n !== "number" || !Number.isSafeInteger(n) || n <= 0 ||
-    n > MAX_PUSHUPS
+    n > MAX_AMOUNT
   ) {
-    throw new Error("Amount must be positive whole number up to 10000.");
+    throw new Error(
+      `Amount must be a positive whole number up to ${MAX_AMOUNT}.`,
+    );
   }
   return n;
 }
@@ -163,7 +167,7 @@ export function decideRepayment(r: Repayment, d: RepaymentDecision): Repayment {
   };
 }
 
-function validateEvidence(
+export function validateEvidence(
   type: EvidenceType,
   evidence: string,
   submitterId: string,

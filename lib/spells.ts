@@ -126,3 +126,27 @@ export function judgeSpell(
 
   return result;
 }
+
+export type BoardFilter = "all" | "mine" | "judge";
+export const BOARD_PAGE_SIZE = 10;
+
+// Active spells for one Spell Board tab. "judge": arrived late, not yours, longest-waiting first.
+// "all"/"mine": newest ETA first, so old forgotten spells sit on later pages instead of hiding new ones.
+export function selectSpells(
+  spells: Spell[],
+  filter: BoardFilter,
+  user_id: string,
+): Spell[] {
+  const active = spells.filter((spell) => spell.status === "ACTIVE");
+  const byId = (a: Spell, b: Spell) => a.id.localeCompare(b.id);
+  if (filter === "judge") {
+    return active
+      .filter((spell) => spell.user_id !== user_id && lateMinutes(spell) > 0)
+      .sort((a, b) =>
+        Date.parse(a.arrived_at!) - Date.parse(b.arrived_at!) || byId(a, b)
+      );
+  }
+  return active
+    .filter((spell) => filter === "all" || spell.user_id === user_id)
+    .sort((a, b) => Date.parse(b.eta) - Date.parse(a.eta) || byId(a, b));
+}

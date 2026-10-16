@@ -78,6 +78,12 @@ const police = SlackFunction(PoliceFunction, async ({ inputs, client }) => {
       text: { type: "mrkdwn", text: "No actions available." },
     }]
     : [{
+      type: "context",
+      elements: [{
+        type: "mrkdwn",
+        text: "🚨 Protecting punctuality, one push-up at a time. 💪",
+      }],
+    }, {
       type: "actions",
       elements: features.map((feature) => ({
         type: "button",

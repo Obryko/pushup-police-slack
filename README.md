@@ -47,6 +47,9 @@ Settings.
 
 - Fine: late minutes × the channel's fine rate, or an explicit amount, plus a
   reason.
+- Spell Board: tabs for _All active_, _My spells_ and _Awaiting judgment_
+  (newest ETA first; judgment queue longest-waiting first), 10 per page with ‹
+  Newer / Older › buttons.
 - Spell: promise an ETA. Report arrival: on time (≤ ETA) closes it with no
   penalty. If you arrive late, any _other_ member can Waive or Fine on the Spell
   Board, and only the minutes **over ETA** are charged. Nobody can fine a spell
@@ -90,8 +93,11 @@ datastores/ fines, repayments, spells, channel_config
 - Datastores have no conditional writes. Fines, spells and repayments use ids
   derived from the Slack modal submission, and existing records are never
   overwritten, so a retried submission does not duplicate them. Decisions
-  re-read, write and read back, but that is **not** an atomic first-writer-wins:
-  two truly simultaneous clicks can still race.
+  re-read, write, read back and only then fine/announce, but that is **not** an
+  atomic first-writer-wins: two truly simultaneous judges can both pass the
+  read-back, so a late announcement or a fine next to a "waived" spell is
+  possible (a failed fine write only undoes the spell if it is still the same
+  judge's decision). Approved repayments never push a balance below zero.
 - Announcements are best-effort. If Slack fails to post after the record is
   saved, the record stays (no rollback) and the user is not told it failed.
 - Lateness is fixed when the creator reports arrival. A user who never reports
@@ -108,8 +114,10 @@ The `features/` glue is type-checked only. After `slack run`, verify: menu
 layout and every button; the Economy Settings modal (current rates shown,
 validation errors land on the right field, announcement posted); Issue Fine with
 a custom rate; Repay with each exercise (hint, step error, "🏃 2 km running = 20
-PU" in announcement and review list); witness ≠ submitter; reviewing someone
-else's case only; double-clicking Submit creates one record; Spell flow (on-time
-arrival, late arrival, judge buttons only after arrival, creator can't judge);
-all four leaderboard periods; user text such as `@channel` or `<!here>` in
-reasons/comments renders as plain text.
+PU" in announcement and review list); repayment errors appear under the right
+field (exercise, amount, URL, witness); witness ≠ submitter and in the channel;
+Spell Board tabs/paging with 11+ spells and a second user judging; reviewing
+someone else's case only; double-clicking Submit creates one record; Spell flow
+(on-time arrival, late arrival, judge buttons only after arrival, creator can't
+judge); all four leaderboard periods; user text such as `@channel` or `<!here>`
+in reasons/comments renders as plain text.

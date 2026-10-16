@@ -1,5 +1,11 @@
 import { assertEquals, assertThrows } from "@std/assert";
-import { judgeSpell, lateMinutes, newSpell, reportArrival } from "./spells.ts";
+import {
+  judgeSpell,
+  lateMinutes,
+  newSpell,
+  reportArrival,
+  selectSpells,
+} from "./spells.ts";
 import type { Spell } from "./types.ts";
 
 const BASE_NOW = new Date("2026-10-16T12:00:00.000Z");
@@ -533,4 +539,66 @@ Deno.test("judgeSpell rejects a channel mismatch", () => {
       decision: "WAIVED",
       now: NOW,
     }), Error);
+});
+
+Deno.test("selectSpells: all lists active spells newest ETA first, older ones stay reachable", () => {
+  const mk = (id: string, day: number, extra = {}): Spell => ({
+    id,
+    channel_id: "C1",
+    user_id: "UA",
+    reason: "r",
+    eta: new Date(Date.UTC(2026, 9, day)).toISOString(),
+    status: "ACTIVE",
+    created_at: new Date(Date.UTC(2026, 9, 1)).toISOString(),
+    ...extra,
+  });
+  const spells = [
+    mk("old", 1),
+    ...Array.from(
+      { length: 12 },
+      (_, i) => mk(`new${String(i).padStart(2, "0")}`, 10 + i),
+    ),
+    mk("done", 20, { status: "COMPLETED" }),
+  ];
+  const all = selectSpells(spells, "all", "UB");
+  assertEquals(all.length, 13);
+  assertEquals(all[0].id, "new11");
+  assertEquals(all[12].id, "old");
+});
+
+Deno.test("selectSpells: mine and judge filters", () => {
+  const base = {
+    channel_id: "C1",
+    reason: "r",
+    status: "ACTIVE" as const,
+    created_at: "2026-10-01T00:00:00.000Z",
+  };
+  const lateFor = (id: string, user_id: string, arrived: string): Spell => ({
+    ...base,
+    id,
+    user_id,
+    eta: "2026-10-10T10:00:00.000Z",
+    arrived_at: arrived,
+  });
+  const spells: Spell[] = [
+    lateFor("late-b-newer", "UB", "2026-10-10T11:00:00.000Z"),
+    lateFor("late-b-older", "UB", "2026-10-10T10:30:00.000Z"),
+    lateFor("late-me", "UME", "2026-10-10T10:10:00.000Z"),
+    // arrived on time spells are COMPLETED, never judged
+    { ...base, id: "waiting", user_id: "UB", eta: "2026-10-09T10:00:00.000Z" },
+    {
+      ...base,
+      id: "mine-open",
+      user_id: "UME",
+      eta: "2026-10-12T10:00:00.000Z",
+    },
+  ];
+  assertEquals(
+    selectSpells(spells, "judge", "UME").map((s) => s.id),
+    ["late-b-older", "late-b-newer"],
+  );
+  assertEquals(
+    selectSpells(spells, "mine", "UME").map((s) => s.id),
+    ["mine-open", "late-me"],
+  );
 });

@@ -5,11 +5,13 @@ import {
   periodRange,
   validateSprintConfig,
 } from "./periods.ts";
+import { DEFAULT_ECONOMY } from "./economy.ts";
 import { DEFAULT_SPRINT_DAYS } from "./types.ts";
 
 Deno.test("defaultConfig returns channel config with default sprint settings", () => {
   const config = defaultConfig("C12345");
   assertEquals(config, {
+    ...DEFAULT_ECONOMY,
     channel_id: "C12345",
     sprint_start: DEFAULT_SPRINT_START,
     sprint_length_days: DEFAULT_SPRINT_DAYS,
@@ -102,7 +104,7 @@ Deno.test("periodRange week boundaries: Sunday 23:59:59.999 vs Monday 00:00:00.0
 
 Deno.test("periodRange sprint boundaries incl. exact start/end instants", () => {
   const config = {
-    channel_id: "C1",
+    ...defaultConfig("C1"),
     sprint_start: "2026-01-05",
     sprint_length_days: 14,
   };
@@ -146,7 +148,7 @@ Deno.test("periodRange sprint boundaries incl. exact start/end instants", () => 
 
 Deno.test("periodRange sprint with custom length (7 days)", () => {
   const config = {
-    channel_id: "C1",
+    ...defaultConfig("C1"),
     sprint_start: "2026-10-05",
     sprint_length_days: 7,
   };
@@ -162,7 +164,7 @@ Deno.test("periodRange sprint with custom length (7 days)", () => {
 
 Deno.test("periodRange sprint when now is well before sprint_start (floor division)", () => {
   const config = {
-    channel_id: "C1",
+    ...defaultConfig("C1"),
     sprint_start: "2026-01-05",
     sprint_length_days: 14,
   };

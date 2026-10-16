@@ -1,14 +1,7 @@
 import { buildLeaderboard, formatLeaderboard } from "../lib/leaderboard.ts";
-import { defaultConfig } from "../lib/periods.ts";
-import { getRecord } from "../lib/store.ts";
-import type {
-  ChannelConfig,
-  Fine,
-  LeaderboardPeriod,
-  Repayment,
-} from "../lib/types.ts";
+import type { Fine, LeaderboardPeriod, Repayment } from "../lib/types.ts";
 import type { Feature } from "./types.ts";
-import { fail, meta, queryChannel } from "./util.ts";
+import { fail, loadConfig, meta, queryChannel } from "./util.ts";
 
 const leaderboardFormView = (ctx: { channel_id: string; user_id: string }) => ({
   type: "modal",
@@ -26,20 +19,20 @@ const leaderboardFormView = (ctx: { channel_id: string; user_id: string }) => ({
         type: "radio_buttons",
         action_id: "period",
         initial_option: {
-          text: { type: "plain_text", text: "Current week" },
+          text: { type: "plain_text", text: "Weekly" },
           value: "week",
         },
         options: [
-          { text: { type: "plain_text", text: "Current week" }, value: "week" },
+          { text: { type: "plain_text", text: "Weekly" }, value: "week" },
           {
-            text: { type: "plain_text", text: "Current sprint" },
+            text: { type: "plain_text", text: "Sprint" },
             value: "sprint",
           },
           {
-            text: { type: "plain_text", text: "Current quarter" },
+            text: { type: "plain_text", text: "Quarterly" },
             value: "quarter",
           },
-          { text: { type: "plain_text", text: "All time" }, value: "all" },
+          { text: { type: "plain_text", text: "All-time" }, value: "all" },
         ],
       },
     },
@@ -91,7 +84,7 @@ const leaderboardResultView = (
 
 export const features: Feature[] = [
   {
-    label: "View Leaderboard 🏆",
+    label: "🏆 Leaderboard",
     actionId: "open_leaderboard",
     async open(ctx) {
       const r = await ctx.client.views.push({
@@ -112,16 +105,11 @@ export const features: Feature[] = [
             : "week";
 
         try {
-          const [fines, repayments, maybeConfig] = await Promise.all([
+          const [fines, repayments, config] = await Promise.all([
             queryChannel<Fine>(ctx.client, "fines", ctx.channel_id),
             queryChannel<Repayment>(ctx.client, "repayments", ctx.channel_id),
-            getRecord<ChannelConfig>(
-              ctx.client,
-              "channel_config",
-              ctx.channel_id,
-            ),
+            loadConfig(ctx.client, ctx.channel_id),
           ]);
-          const config = maybeConfig ?? defaultConfig(ctx.channel_id);
           const board = buildLeaderboard(
             period,
             new Date(),
@@ -137,7 +125,7 @@ export const features: Feature[] = [
           let text = formatLeaderboard({
             label: board.label,
             rows: cappedRows,
-          });
+          }, config);
           if (totalRows > 25) {
             text += `\n+${totalRows - 25} more`;
           }

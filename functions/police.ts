@@ -95,7 +95,7 @@ const police = SlackFunction(PoliceFunction, async ({ inputs, client }) => {
         channel_id: inputs.channel_id,
         user_id: inputs.user_id,
       }),
-      title: { type: "plain_text", text: "Push-up Police" },
+      title: { type: "plain_text", text: "⚖️ PUSH-UP POLICE" },
       close: { type: "plain_text", text: "Close" },
       notify_on_close: true,
       blocks: menuBlocks,

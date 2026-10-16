@@ -11,6 +11,7 @@ export type NewSpellInput = {
 
 export type JudgeSpellInput = {
   judge_id: string;
+  channel_id: string;
   decision: SpellDecision;
   fine_id?: string;
   now: Date;
@@ -68,11 +69,11 @@ export function reportArrival(
   };
 }
 
-export function lateMinutes(spell: Spell, now: Date): number {
+// Only minutes between ETA and the reported arrival count; judgment time never matters.
+export function lateMinutes(spell: Spell): number {
+  if (spell.arrived_at === undefined) return 0;
   const etaTime = new Date(spell.eta).getTime();
-  const effectiveTime = spell.arrived_at !== undefined
-    ? new Date(spell.arrived_at).getTime()
-    : now.getTime();
+  const effectiveTime = new Date(spell.arrived_at).getTime();
 
   const diffMs = effectiveTime - etaTime;
   if (diffMs <= 0) {
@@ -85,13 +86,16 @@ export function judgeSpell(
   spell: Spell,
   d: JudgeSpellInput,
 ): Spell {
+  if (d.channel_id !== spell.channel_id) {
+    throw new Error("Spell channel does not match.");
+  }
   if (d.judge_id === spell.user_id) {
     throw new Error("Creator cannot judge their own spell");
   }
   if (spell.status !== "ACTIVE") {
     throw new Error("Spell is not active");
   }
-  if (lateMinutes(spell, d.now) <= 0) {
+  if (spell.arrived_at === undefined || lateMinutes(spell) <= 0) {
     throw new Error("Cannot judge a spell that is not late");
   }
   if (d.decision === "FINED") {

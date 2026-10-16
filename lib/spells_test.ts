@@ -222,11 +222,7 @@ Deno.test("reportArrival: throws when status is not ACTIVE", () => {
 Deno.test("lateMinutes: 0 if not late (before or exactly on ETA)", () => {
   const spellNotArrived = createSampleSpell(); // eta = 12:30:00.000Z
   assertEquals(
-    lateMinutes(spellNotArrived, new Date("2026-10-16T12:29:59.999Z")),
-    0,
-  );
-  assertEquals(
-    lateMinutes(spellNotArrived, new Date("2026-10-16T12:30:00.000Z")),
+    lateMinutes(spellNotArrived),
     0,
   );
 
@@ -234,7 +230,7 @@ Deno.test("lateMinutes: 0 if not late (before or exactly on ETA)", () => {
     arrived_at: "2026-10-16T12:20:00.000Z",
   });
   assertEquals(
-    lateMinutes(spellArrivedOnTime, new Date("2026-10-16T13:00:00.000Z")),
+    lateMinutes(spellArrivedOnTime),
     0,
   );
 
@@ -242,7 +238,7 @@ Deno.test("lateMinutes: 0 if not late (before or exactly on ETA)", () => {
     arrived_at: "2026-10-16T12:30:00.000Z",
   });
   assertEquals(
-    lateMinutes(spellArrivedExactlyOnEta, new Date("2026-10-16T13:00:00.000Z")),
+    lateMinutes(spellArrivedExactlyOnEta),
     0,
   );
 });
@@ -252,36 +248,34 @@ Deno.test("lateMinutes rounding up: 1ms late, 1s late, 60s late, 61s late", () =
 
   // 1ms late => 1 minute
   const t1ms = new Date("2026-10-16T12:30:00.001Z");
-  assertEquals(lateMinutes(spell, t1ms), 1);
+  assertEquals(lateMinutes({ ...spell, arrived_at: t1ms.toISOString() }), 1);
 
   // 1s late (1000ms) => 1 minute
   const t1s = new Date("2026-10-16T12:30:01.000Z");
-  assertEquals(lateMinutes(spell, t1s), 1);
+  assertEquals(lateMinutes({ ...spell, arrived_at: t1s.toISOString() }), 1);
 
   // exactly 60s late (60000ms) => 1 minute
   const t60s = new Date("2026-10-16T12:31:00.000Z");
-  assertEquals(lateMinutes(spell, t60s), 1);
+  assertEquals(lateMinutes({ ...spell, arrived_at: t60s.toISOString() }), 1);
 
   // 61s late (61000ms) => 2 minutes
   const t61s = new Date("2026-10-16T12:31:01.000Z");
-  assertEquals(lateMinutes(spell, t61s), 2);
+  assertEquals(lateMinutes({ ...spell, arrived_at: t61s.toISOString() }), 2);
 
   // exactly 120s late => 2 minutes
   const t120s = new Date("2026-10-16T12:32:00.000Z");
-  assertEquals(lateMinutes(spell, t120s), 2);
+  assertEquals(lateMinutes({ ...spell, arrived_at: t120s.toISOString() }), 2);
 
   // 121s late => 3 minutes
   const t121s = new Date("2026-10-16T12:32:01.000Z");
-  assertEquals(lateMinutes(spell, t121s), 3);
+  assertEquals(lateMinutes({ ...spell, arrived_at: t121s.toISOString() }), 3);
 });
 
-Deno.test("lateMinutes uses arrived_at when set rather than now", () => {
+Deno.test("lateMinutes uses only the reported arrival", () => {
   const spellWithArrival = Object.freeze(createSampleSpell({
     arrived_at: "2026-10-16T12:31:01.000Z", // 61s late => 2 min
   }));
-  // even if now is 5 hours later, lateMinutes reflects arrived_at
-  const farFuture = new Date("2026-10-16T17:30:00.000Z");
-  assertEquals(lateMinutes(spellWithArrival, farFuture), 2);
+  assertEquals(lateMinutes(spellWithArrival), 2);
 });
 
 // --- judgeSpell ---
@@ -294,6 +288,7 @@ Deno.test("judgeSpell: FINED sets status JUDGED, judge_id, decision, fine_id, de
 
   const judged = judgeSpell(spell, {
     judge_id: "user-judge",
+    channel_id: "channel-1",
     decision: "FINED",
     fine_id: "fine-123",
     now: judgeTime,
@@ -315,6 +310,7 @@ Deno.test("judgeSpell: WAIVED sets status JUDGED, judge_id, decision, decided_at
 
   const judged = judgeSpell(spell, {
     judge_id: "user-judge",
+    channel_id: "channel-1",
     decision: "WAIVED",
     now: judgeTime,
   });
@@ -326,21 +322,22 @@ Deno.test("judgeSpell: WAIVED sets status JUDGED, judge_id, decision, decided_at
   assertEquals(judged.decided_at, "2026-10-16T12:40:00.000Z");
 });
 
-Deno.test("judgeSpell: judging an ACTIVE spell whose ETA passed without arrival (uses now)", () => {
-  const spell = Object.freeze(createSampleSpell()); // arrived_at unset, eta = 12:30:00.000Z
-  const judgeTime = new Date("2026-10-16T12:45:00.000Z"); // 15 mins after ETA
-
-  const judged = judgeSpell(spell, {
-    judge_id: "user-judge",
-    decision: "FINED",
-    fine_id: "fine-late-no-arrival",
-    now: judgeTime,
-  });
-
-  assertEquals(judged.status, "JUDGED");
-  assertEquals(judged.decision, "FINED");
-  assertEquals(judged.fine_id, "fine-late-no-arrival");
-  assertEquals(judged.arrived_at, undefined);
+Deno.test("judgeSpell: throws when ETA passed without reported arrival", () => {
+  const spell = Object.freeze(createSampleSpell());
+  assertThrows(
+    () =>
+      judgeSpell(spell, {
+        judge_id: "user-judge",
+        channel_id: "channel-1",
+        decision: "FINED",
+        fine_id: "fine-late-no-arrival",
+        now: new Date("2026-10-16T12:45:00.000Z"),
+      }),
+    Error,
+    "Cannot judge a spell that is not late",
+  );
+  assertEquals(spell.status, "ACTIVE");
+  assertEquals(spell.arrived_at, undefined);
 });
 
 Deno.test("judgeSpell: throws on self-judging", () => {
@@ -352,6 +349,7 @@ Deno.test("judgeSpell: throws on self-judging", () => {
     () =>
       judgeSpell(spell, {
         judge_id: "user-creator", // same as spell.user_id
+        channel_id: "channel-1",
         decision: "WAIVED",
         now: new Date("2026-10-16T12:40:00.000Z"),
       }),
@@ -368,6 +366,7 @@ Deno.test("judgeSpell: throws when judging before ETA passed (not late)", () => 
     () =>
       judgeSpell(spell, {
         judge_id: "user-judge",
+        channel_id: "channel-1",
         decision: "FINED",
         fine_id: "fine-early",
         now: earlyTime,
@@ -387,6 +386,7 @@ Deno.test("judgeSpell: throws when judging COMPLETED or already JUDGED spell", (
     () =>
       judgeSpell(completedSpell, {
         judge_id: "user-judge",
+        channel_id: "channel-1",
         decision: "FINED",
         fine_id: "fine-1",
         now: new Date("2026-10-16T12:40:00.000Z"),
@@ -398,6 +398,7 @@ Deno.test("judgeSpell: throws when judging COMPLETED or already JUDGED spell", (
   const alreadyJudgedSpell = Object.freeze(createSampleSpell({
     status: "JUDGED",
     judge_id: "user-first-judge",
+    channel_id: "channel-1",
     decision: "WAIVED",
     decided_at: "2026-10-16T12:35:00.000Z",
   }));
@@ -406,6 +407,7 @@ Deno.test("judgeSpell: throws when judging COMPLETED or already JUDGED spell", (
     () =>
       judgeSpell(alreadyJudgedSpell, {
         judge_id: "user-second-judge",
+        channel_id: "channel-1",
         decision: "FINED",
         fine_id: "fine-2",
         now: new Date("2026-10-16T12:40:00.000Z"),
@@ -424,6 +426,7 @@ Deno.test("judgeSpell: FINED without fine_id throws", () => {
     () =>
       judgeSpell(spell, {
         judge_id: "user-judge",
+        channel_id: "channel-1",
         decision: "FINED",
         now: new Date("2026-10-16T12:40:00.000Z"),
       }),
@@ -435,6 +438,7 @@ Deno.test("judgeSpell: FINED without fine_id throws", () => {
     () =>
       judgeSpell(spell, {
         judge_id: "user-judge",
+        channel_id: "channel-1",
         decision: "FINED",
         fine_id: "",
         now: new Date("2026-10-16T12:40:00.000Z"),
@@ -453,6 +457,7 @@ Deno.test("judgeSpell: WAIVED with fine_id throws", () => {
     () =>
       judgeSpell(spell, {
         judge_id: "user-judge",
+        channel_id: "channel-1",
         decision: "WAIVED",
         fine_id: "fine-unexpected",
         now: new Date("2026-10-16T12:40:00.000Z"),
@@ -460,4 +465,72 @@ Deno.test("judgeSpell: WAIVED with fine_id throws", () => {
     Error,
     "fine_id must not be provided when decision is WAIVED",
   );
+});
+
+// Additional behavior coverage retained from the API rewrite.
+
+const NOW = new Date("2026-10-16T12:00:00.000Z");
+const ETA = new Date("2026-10-16T12:30:00.000Z");
+const spell = () =>
+  newSpell({
+    id: "S1",
+    channel_id: "C1",
+    user_id: "UCREATOR",
+    reason: "Traffic",
+    eta: ETA,
+    now: NOW,
+  });
+
+Deno.test("spell arrival only completes on time and late minutes use arrival", () => {
+  assertEquals(reportArrival(spell(), "UCREATOR", ETA).status, "COMPLETED");
+  const arrived = reportArrival(
+    spell(),
+    "UCREATOR",
+    new Date("2026-10-16T12:31:00.001Z"),
+  );
+  assertEquals([
+    arrived.status,
+    lateMinutes(arrived),
+  ], ["ACTIVE", 2]);
+});
+
+Deno.test("judgeSpell requires a late reported arrival", () => {
+  assertThrows(() =>
+    judgeSpell(spell(), {
+      judge_id: "UJUDGE",
+      channel_id: "C1",
+      decision: "FINED",
+      fine_id: "F1",
+      now: new Date("2026-10-16T18:00:00.000Z"),
+    }), Error);
+  const late = reportArrival(
+    spell(),
+    "UCREATOR",
+    new Date("2026-10-16T12:31:00.000Z"),
+  );
+  assertEquals(
+    judgeSpell(late, {
+      judge_id: "UJUDGE",
+      channel_id: "C1",
+      decision: "FINED",
+      fine_id: "F1",
+      now: NOW,
+    }).status,
+    "JUDGED",
+  );
+});
+
+Deno.test("judgeSpell rejects a channel mismatch", () => {
+  const late = reportArrival(
+    spell(),
+    "UCREATOR",
+    new Date("2026-10-16T12:31:00.000Z"),
+  );
+  assertThrows(() =>
+    judgeSpell(late, {
+      judge_id: "UJUDGE",
+      channel_id: "C2",
+      decision: "WAIVED",
+      now: NOW,
+    }), Error);
 });

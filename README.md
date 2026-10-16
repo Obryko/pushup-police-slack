@@ -41,30 +41,40 @@ slack trigger create --trigger-def triggers/start.ts   # once per deployed app
 
 ## Use it
 
-The link opens a menu with: **Issue Fine**, **Check Balance**, **Submit
-Repayment**, **Review Repayment**, **Cast Spell**, **Spell Board**, **View
-Leaderboard**, **Configure Sprint**.
+The link opens the **🚨 PUSH-UP POLICE** menu: 🚨 Issue Fine, 🪄 Cast Spell, 🔮
+Spell Board, 💪 Repay Debt, ⚖️ Review Cases, 💸 My Balance, 🏆 Leaderboard, ⚙️
+Settings.
 
-- Fine: late minutes × 10 push-ups, or an explicit amount, plus a reason.
-- Spell: promise an ETA. Arrive in time and it is closed. If late, any _other_
-  member opens the Spell Board and chooses Waive or Fine.
-- Repayment: submit push-ups with evidence. Someone else approves, or rejects
-  with a comment. Photo/video evidence is entered as a **link** to the media.
-- Leaderboard: week (Mon–Sun), sprint (default 14 days), calendar quarter,
-  all-time. Periods are UTC. Fined/Repaid are per period; Outstanding is the
-  all-time balance.
+- Fine: late minutes × the channel's fine rate, or an explicit amount, plus a
+  reason.
+- Spell: promise an ETA. Report arrival: on time (≤ ETA) closes it with no
+  penalty. If you arrive late, any _other_ member can Waive or Fine on the Spell
+  Board, and only the minutes **over ETA** are charged. Nobody can fine a spell
+  before the creator reports arrival (a missed ETA just shows "waiting for
+  arrival").
+- Repayment: pick an exercise, enter the amount, add evidence. Someone else
+  approves, or rejects with a comment. Photo/video evidence is a **link**; a
+  witness must be someone other than the submitter.
+- Leaderboard: week (Mon–Sun), sprint, calendar quarter, all-time (UTC). Ranked
+  by what was **fined in that period**, then repaid in the period, then
+  outstanding. "Owes" is the all-time balance.
 
-## Tests
+### Economy (⚙️ Settings)
 
-```sh
-deno task check     # fmt --check, lint, type-check, tests
-deno test           # tests only (52)
-```
+Each channel has its own virtual currency (default **Push-up Units, PU**).
+Defaults: 10 push-ups, 20 squats, 30 sit-ups or 1 km running = 10 PU; 1 minute
+late = 10 PU. Any channel member can edit the currency name/symbol, fine rate,
+rates and sprint; the change is announced in the channel.
 
-Tests cover the pure rules in `lib/` (fine maths, balance, approve/reject,
-self-approval, duplicates and over-repayment, spell ETA and judge rules,
-leaderboard and sprint boundaries). The Slack modal glue in `features/` is
-type-checked but **not** exercised by automated tests.
+- A rate says "N reps (or km) are worth 10 units". Conversion is integer-only
+  and must be exact: 15 squats at 20 per 10 PU is rejected with the allowed step
+  (squats come in multiples of 2). Running accepts up to 3 decimals of a km.
+- Rate changes only affect **future** fines and repayments. Existing fines and
+  approved or pending repayments keep the value they were created with. Renaming
+  the currency only changes how amounts are displayed.
+- Data compatibility: no migration. Old fines/repayments keep working (legacy
+  repayments read as push-ups; `pushups` is the stored currency amount), and
+  channels without settings use the defaults.
 
 ## Layout
 
@@ -77,12 +87,29 @@ datastores/ fines, repayments, spells, channel_config
 
 ## Known limits
 
-- Datastores have no conditional writes. Decisions re-read, write and read back,
-  which catches most races but cannot make "first decision wins" airtight for
-  truly simultaneous clicks.
-- Lateness is evaluated when someone opens the board or clicks; nothing is
-  scheduled.
+- Datastores have no conditional writes. Fines, spells and repayments use ids
+  derived from the Slack modal submission, and existing records are never
+  overwritten, so a retried submission does not duplicate them. Decisions
+  re-read, write and read back, but that is **not** an atomic first-writer-wins:
+  two truly simultaneous clicks can still race.
+- Announcements are best-effort. If Slack fails to post after the record is
+  saved, the record stays (no rollback) and the user is not told it failed.
+- Lateness is fixed when the creator reports arrival. A user who never reports
+  arrival can't be fined; there is no scheduler.
 - Aggregation reads all of a channel's records; fine for a team, not for
   millions of rows.
 - Member check on Issue Fine needs `channels:read`/`groups:read`; if the API
   call fails the check is skipped.
+- Anyone in the channel can change the economy (by design, no admin roles).
+
+## Manual Slack checks
+
+The `features/` glue is type-checked only. After `slack run`, verify: menu
+layout and every button; the Economy Settings modal (current rates shown,
+validation errors land on the right field, announcement posted); Issue Fine with
+a custom rate; Repay with each exercise (hint, step error, "🏃 2 km running = 20
+PU" in announcement and review list); witness ≠ submitter; reviewing someone
+else's case only; double-clicking Submit creates one record; Spell flow (on-time
+arrival, late arrival, judge buttons only after arrival, creator can't judge);
+all four leaderboard periods; user text such as `@channel` or `<!here>` in
+reasons/comments renders as plain text.

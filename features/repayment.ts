@@ -1,85 +1,91 @@
 import { balanceOf, decideRepayment, newRepayment } from "../lib/ledger.ts";
-import { getRecord, newId, putRecord } from "../lib/store.ts";
-import type { EvidenceType, Fine, Repayment } from "../lib/types.ts";
+import {
+  kmText,
+  parseQuantity,
+  rateText,
+  repaymentText,
+  step,
+} from "../lib/economy.ts";
+import {
+  EMPTY_REVIEW,
+  evidenceLink,
+  repaymentApproved,
+  repaymentRejected,
+  repaymentSubmitted,
+} from "../lib/messages.ts";
+import { getRecord, putRecord } from "../lib/store.ts";
+import type { EvidenceType, Exercise, Fine, Repayment } from "../lib/types.ts";
 import type {
   Feature,
   FeatureActionContext,
   FeatureSubmissionContext,
 } from "./types.ts";
-import { fail, meta, postMessage, queryChannel, tellUser } from "./util.ts";
+import {
+  fail,
+  loadConfig,
+  meta,
+  postMessage,
+  queryChannel,
+  tellUser,
+} from "./util.ts";
 
-const pendingForReview = (repayments: Repayment[], user: string) =>
-  repayments.filter((r) => r.status === "PENDING" && r.user_id !== user).slice(
-    0,
-    10,
-  );
-const age = (createdAt: string) => {
+const exercises: { exercise: Exercise; label: string }[] = [
+  { exercise: "pushups", label: "💪 Push-ups" },
+  { exercise: "squats", label: "🦵 Squats" },
+  { exercise: "situps", label: "🔥 Sit-ups" },
+  { exercise: "running", label: "🏃 Running (km)" },
+];
+const pending = (rs: Repayment[], user: string) =>
+  rs.filter((r) => r.status === "PENDING" && r.user_id !== user).slice(0, 10);
+const age = (created: string) => {
   const minutes = Math.max(
     0,
-    Math.floor((Date.now() - Date.parse(createdAt)) / 60_000),
+    Math.floor((Date.now() - Date.parse(created)) / 60_000),
   );
   return minutes < 60 ? `${minutes}m ago` : `${Math.floor(minutes / 60)}h ago`;
 };
-const evidenceText = (r: Repayment) =>
-  r.evidence_type === "witness" ? `<@${r.evidence}>` : r.evidence;
-const reviewView = (
+const evidence = (r: Repayment) =>
+  r.evidence_type === "witness" ? `<@${r.evidence}>` : evidenceLink(r.evidence);
+
+const form = (
   ctx: { channel_id: string; user_id: string },
-  repayments: Repayment[],
+  config: Awaited<ReturnType<typeof loadConfig>>,
 ) => ({
-  type: "modal",
-  private_metadata: meta(ctx),
-  title: { type: "plain_text", text: "Review Repayments" },
-  close: { type: "plain_text", text: "Close" },
-  blocks: pendingForReview(repayments, ctx.user_id).length === 0
-    ? [{
-      type: "section",
-      text: { type: "mrkdwn", text: "No repayments need your review." },
-    }]
-    : pendingForReview(repayments, ctx.user_id).flatMap((r) => [
-      {
-        type: "section",
-        text: {
-          type: "mrkdwn",
-          text: `*${r.pushups} push-ups* from <@${r.user_id}>\nEvidence: ${
-            evidenceText(r)
-          } · ${age(r.created_at)}`,
-        },
-      },
-      {
-        type: "actions",
-        elements: [{
-          type: "button",
-          text: { type: "plain_text", text: "Approve" },
-          action_id: "repayment_approve",
-          value: r.id,
-          style: "primary",
-        }, {
-          type: "button",
-          text: { type: "plain_text", text: "Reject" },
-          action_id: "repayment_reject",
-          value: r.id,
-          style: "danger",
-        }],
-      },
-    ]),
-});
-const repaymentView = (ctx: { channel_id: string; user_id: string }) => ({
   type: "modal",
   callback_id: "repayment_submit",
   private_metadata: meta(ctx),
-  title: { type: "plain_text", text: "Submit Repayment" },
+  title: { type: "plain_text", text: "Repay Debt" },
   submit: { type: "plain_text", text: "Submit" },
   close: { type: "plain_text", text: "Cancel" },
   blocks: [
     {
       type: "input",
-      block_id: "pushups",
-      label: { type: "plain_text", text: "Push-ups completed" },
+      block_id: "exercise",
+      label: { type: "plain_text", text: "Exercise" },
       element: {
-        type: "number_input",
-        action_id: "pushups",
-        is_decimal_allowed: false,
+        type: "radio_buttons",
+        action_id: "exercise",
+        options: exercises.map(({ exercise, label }) => ({
+          text: { type: "plain_text", text: label },
+          value: exercise,
+        })),
       },
+    },
+    {
+      type: "input",
+      block_id: "amount",
+      label: { type: "plain_text", text: "Amount completed" },
+      hint: {
+        type: "plain_text",
+        text: exercises.map(({ exercise }) =>
+          `${rateText(config, exercise)}; step ${
+            exercise === "running"
+              ? kmText(step(config, exercise))
+              : step(config, exercise)
+          }`
+        ).join(". "),
+      },
+      element: { type: "plain_text_input", action_id: "amount" },
     },
     {
       type: "input",
@@ -91,13 +97,9 @@ const repaymentView = (ctx: { channel_id: string; user_id: string }) => ({
         options: ["photo", "video", "link", "witness"].map((value) => ({
           text: {
             type: "plain_text",
-            text: value === "photo"
-              ? "Photo link"
-              : value === "video"
-              ? "Video link"
-              : value === "link"
-              ? "Link"
-              : "Witness",
+            text: value === "witness"
+              ? "Witness"
+              : `${value[0].toUpperCase()}${value.slice(1)} URL`,
           },
           value,
         })),
@@ -108,11 +110,6 @@ const repaymentView = (ctx: { channel_id: string; user_id: string }) => ({
       block_id: "url",
       optional: true,
       label: { type: "plain_text", text: "Evidence URL" },
-      hint: {
-        type: "plain_text",
-        text:
-          "For photos or video, paste a link to uploaded media; function modals cannot reliably persist file uploads.",
-      },
       element: { type: "plain_text_input", action_id: "url" },
     },
     {
@@ -124,7 +121,53 @@ const repaymentView = (ctx: { channel_id: string; user_id: string }) => ({
     },
   ],
 });
-const rejectView = (
+const review = (
+  ctx: { channel_id: string; user_id: string },
+  config: Awaited<ReturnType<typeof loadConfig>>,
+  rs: Repayment[],
+) => {
+  const cases = pending(rs, ctx.user_id);
+  return {
+    type: "modal",
+    private_metadata: meta(ctx),
+    title: { type: "plain_text", text: "Review Cases" },
+    close: { type: "plain_text", text: "Close" },
+    blocks: cases.length === 0
+      ? [{ type: "section", text: { type: "mrkdwn", text: EMPTY_REVIEW } }]
+      : cases.flatMap((r) => [
+        {
+          type: "section",
+          text: {
+            type: "mrkdwn",
+            text: `*<@${r.user_id}>* — ${repaymentText(config, r)}\nEvidence: ${
+              evidence(r)
+            } · ${age(r.created_at)}`,
+          },
+        },
+        {
+          type: "actions",
+          block_id: `review_${r.id}`,
+          elements: [
+            {
+              type: "button",
+              text: { type: "plain_text", text: "Approve" },
+              action_id: "repayment_approve",
+              value: r.id,
+              style: "primary",
+            },
+            {
+              type: "button",
+              text: { type: "plain_text", text: "Reject" },
+              action_id: "repayment_reject",
+              value: r.id,
+              style: "danger",
+            },
+          ],
+        },
+      ]),
+  };
+};
+const rejection = (
   ctx: { channel_id: string; user_id: string },
   repaymentId: string,
 ) => ({
@@ -145,23 +188,20 @@ const rejectView = (
     },
   }],
 });
-async function decideFresh(
+async function decide(
   ctx: FeatureActionContext | FeatureSubmissionContext,
-  repaymentId: string,
+  id: string,
   decision: "APPROVE" | "REJECT",
   comment?: string,
-): Promise<Repayment | undefined> {
-  const repayment = await getRecord<Repayment>(
-    ctx.client,
-    "repayments",
-    repaymentId,
-  );
+) {
+  const repayment = await getRecord<Repayment>(ctx.client, "repayments", id);
   if (!repayment) throw new Error("That repayment no longer exists.");
   const [fines, repayments] = await Promise.all([
     queryChannel<Fine>(ctx.client, "fines", ctx.channel_id),
     queryChannel<Repayment>(ctx.client, "repayments", ctx.channel_id),
   ]);
-  const decided = decideRepayment(repayment, {
+  const result = decideRepayment(repayment, {
+    channel_id: ctx.channel_id,
     reviewer_id: ctx.user_id,
     decision,
     comment,
@@ -169,61 +209,69 @@ async function decideFresh(
     repayments,
     now: new Date(),
   });
-  await putRecord(ctx.client, "repayments", decided);
-  const saved = await getRecord<Repayment>(
-    ctx.client,
-    "repayments",
-    repaymentId,
-  );
-  return saved?.status === decided.status && saved.reviewer_id === ctx.user_id
+  await putRecord(ctx.client, "repayments", result);
+  const saved = await getRecord<Repayment>(ctx.client, "repayments", id);
+  return saved?.status === result.status && saved.reviewer_id === ctx.user_id
     ? saved
     : undefined;
 }
-async function refreshReview(ctx: FeatureActionContext) {
-  // A failed refresh must not fail an already-recorded decision.
+async function refresh(ctx: FeatureActionContext) {
   try {
-    const repayments = await queryChannel<Repayment>(
-      ctx.client,
-      "repayments",
-      ctx.channel_id,
-    );
+    const [config, repayments] = await Promise.all([
+      loadConfig(ctx.client, ctx.channel_id),
+      queryChannel<Repayment>(ctx.client, "repayments", ctx.channel_id),
+    ]);
     await ctx.client.views.update({
       view_id: ctx.body.view!.id,
-      view: reviewView(ctx, repayments),
+      view: review(ctx, config, repayments),
     });
   } catch (error) {
     console.warn("Could not refresh repayment list", error);
   }
 }
+
 export const features: Feature[] = [
   {
-    label: "Submit Repayment",
+    label: "💪 Repay Debt",
     actionId: "open_repayment",
     async open(ctx) {
-      const r = await ctx.client.views.push({
+      const response = await ctx.client.views.push({
         trigger_id: ctx.trigger_id,
-        view: repaymentView(ctx),
+        view: form(ctx, await loadConfig(ctx.client, ctx.channel_id)),
       });
-      if (!r.ok) throw new Error(`Could not open repayment form: ${r.error}`);
+      if (!response.ok) {
+        throw new Error(`Could not open repayment form: ${response.error}`);
+      }
     },
     submissions: {
       async repayment_submit(ctx) {
         const values = ctx.view.state.values;
-        const type = values.evidence_type.evidence_type.selected_option
+        const exercise = values.exercise.exercise.selected_option?.value as
+          | Exercise
+          | undefined;
+        const evidenceType = values.evidence_type.evidence_type.selected_option
           ?.value as EvidenceType | undefined;
         try {
-          if (!type) throw new Error("Choose an evidence type.");
+          if (!exercise) throw new Error("Choose an exercise.");
+          if (!evidenceType) throw new Error("Choose an evidence type.");
+          const id = `repayment-${ctx.view.id}`;
+          if (await getRecord<Repayment>(ctx.client, "repayments", id)) {
+            return { response_action: "clear" };
+          }
+          const config = await loadConfig(ctx.client, ctx.channel_id);
           const [fines, repayments] = await Promise.all([
             queryChannel<Fine>(ctx.client, "fines", ctx.channel_id),
             queryChannel<Repayment>(ctx.client, "repayments", ctx.channel_id),
           ]);
           const repayment = newRepayment({
-            id: newId(),
+            id,
             channel_id: ctx.channel_id,
             user_id: ctx.user_id,
-            pushups: Number(values.pushups.pushups.value),
-            evidence_type: type,
-            evidence: type === "witness"
+            exercise,
+            quantity: parseQuantity(exercise, values.amount.amount.value ?? ""),
+            config,
+            evidence_type: evidenceType,
+            evidence: evidenceType === "witness"
               ? values.witness.witness.selected_user ?? ""
               : values.url.url.value ?? "",
             fines,
@@ -234,38 +282,51 @@ export const features: Feature[] = [
           await postMessage(
             ctx.client,
             ctx.channel_id,
-            `💪 <@${ctx.user_id}> submitted a repayment of ${repayment.pushups} push-ups (evidence: ${
-              evidenceText(repayment)
-            }) — waiting for a reviewer.`,
+            repaymentSubmitted(config, {
+              user: ctx.user_id,
+              activity: repaymentText(config, repayment),
+              seed: repayment.id,
+            }),
           );
           return { response_action: "clear" };
         } catch (error) {
-          return fail("pushups", error);
+          const message = error instanceof Error
+            ? error.message
+            : String(error);
+          return fail(
+            message.includes("exercise")
+              ? "exercise"
+              : message.includes("evidence") || message.includes("Witness")
+              ? "evidence_type"
+              : "amount",
+            error,
+          );
         }
       },
     },
   },
   {
-    label: "Review Repayment",
+    label: "⚖️ Review Cases",
     actionId: "open_review",
     async open(ctx) {
-      const repayments = await queryChannel<Repayment>(
-        ctx.client,
-        "repayments",
-        ctx.channel_id,
-      );
-      const r = await ctx.client.views.push({
+      const [config, repayments] = await Promise.all([
+        loadConfig(ctx.client, ctx.channel_id),
+        queryChannel<Repayment>(ctx.client, "repayments", ctx.channel_id),
+      ]);
+      const response = await ctx.client.views.push({
         trigger_id: ctx.trigger_id,
-        view: reviewView(ctx, repayments),
+        view: review(ctx, config, repayments),
       });
-      if (!r.ok) throw new Error(`Could not open repayment review: ${r.error}`);
+      if (!response.ok) {
+        throw new Error(`Could not open repayment review: ${response.error}`);
+      }
     },
     actions: {
       async repayment_approve(ctx) {
-        const repaymentId = ctx.body.actions[0]?.value;
         try {
-          if (!repaymentId) throw new Error("Missing repayment ID.");
-          const repayment = await decideFresh(ctx, repaymentId, "APPROVE");
+          const id = ctx.body.actions[0]?.value;
+          if (!id) throw new Error("Missing repayment ID.");
+          const repayment = await decide(ctx, id, "APPROVE");
           if (!repayment) {
             await tellUser(
               ctx.client,
@@ -274,15 +335,22 @@ export const features: Feature[] = [
               "Another reviewer decided this repayment first.",
             );
           } else {
-            const [fines, repayments] = await Promise.all([
+            const [config, fines, repayments] = await Promise.all([
+              loadConfig(ctx.client, ctx.channel_id),
               queryChannel<Fine>(ctx.client, "fines", ctx.channel_id),
               queryChannel<Repayment>(ctx.client, "repayments", ctx.channel_id),
             ]);
-            const balance = balanceOf(repayment.user_id, fines, repayments);
             await postMessage(
               ctx.client,
               ctx.channel_id,
-              `✅ <@${ctx.user_id}> approved <@${repayment.user_id}>'s repayment of ${repayment.pushups} push-ups. <@${repayment.user_id}> now owes ${balance.outstanding}.`,
+              repaymentApproved(config, {
+                reviewer: ctx.user_id,
+                user: repayment.user_id,
+                activity: repaymentText(config, repayment),
+                outstanding:
+                  balanceOf(repayment.user_id, fines, repayments).outstanding,
+                seed: repayment.id,
+              }),
             );
           }
         } catch (error) {
@@ -293,46 +361,58 @@ export const features: Feature[] = [
             error instanceof Error ? error.message : String(error),
           );
         }
-        await refreshReview(ctx);
+        await refresh(ctx);
       },
       async repayment_reject(ctx) {
-        const repaymentId = ctx.body.actions[0]?.value;
-        if (!repaymentId) {
+        try {
+          const id = ctx.body.actions[0]?.value;
+          if (!id) throw new Error("Missing repayment ID.");
+          const response = await ctx.client.views.push({
+            trigger_id: ctx.trigger_id,
+            view: rejection(ctx, id),
+          });
+          if (!response.ok) {
+            throw new Error(`Could not open rejection form: ${response.error}`);
+          }
+        } catch (error) {
           await tellUser(
             ctx.client,
             ctx.channel_id,
             ctx.user_id,
-            "Missing repayment ID.",
+            error instanceof Error ? error.message : String(error),
           );
-          return;
         }
-        const r = await ctx.client.views.push({
-          trigger_id: ctx.trigger_id,
-          view: rejectView(ctx, repaymentId),
-        });
-        if (!r.ok) throw new Error(`Could not open rejection form: ${r.error}`);
       },
     },
     submissions: {
       async repayment_reject_submit(ctx) {
-        const repaymentId = JSON.parse(ctx.view.private_metadata ?? "{}")
-          .repayment_id as string | undefined;
-        const comment = ctx.view.state.values.comment.comment.value ?? "";
         try {
-          if (!repaymentId) throw new Error("Missing repayment ID.");
-          const repayment = await decideFresh(
+          const { repayment_id } = JSON.parse(
+            ctx.view.private_metadata ?? "{}",
+          ) as {
+            repayment_id?: string;
+          };
+          if (!repayment_id) throw new Error("Missing repayment ID.");
+          const repayment = await decide(
             ctx,
-            repaymentId,
+            repayment_id,
             "REJECT",
-            comment,
+            ctx.view.state.values.comment.comment.value ?? "",
           );
           if (!repayment) {
             throw new Error("Another reviewer decided this repayment first.");
           }
+          const config = await loadConfig(ctx.client, ctx.channel_id);
           await postMessage(
             ctx.client,
             ctx.channel_id,
-            `❌ <@${ctx.user_id}> rejected <@${repayment.user_id}>'s repayment of ${repayment.pushups} push-ups: ${repayment.comment}`,
+            repaymentRejected({
+              reviewer: ctx.user_id,
+              user: repayment.user_id,
+              activity: repaymentText(config, repayment),
+              comment: repayment.comment ?? "",
+              seed: repayment.id,
+            }),
           );
           return { response_action: "clear" };
         } catch (error) {

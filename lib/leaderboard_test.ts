@@ -1,12 +1,9 @@
 import { assertEquals } from "@std/assert";
 import { buildLeaderboard, formatLeaderboard } from "./leaderboard.ts";
-import type { ChannelConfig, Fine, Repayment } from "./types.ts";
+import { defaultConfig } from "./periods.ts";
+import type { Fine, Repayment } from "./types.ts";
 
-const CONFIG: ChannelConfig = {
-  channel_id: "C1",
-  sprint_start: "2026-01-05",
-  sprint_length_days: 14,
-};
+const CONFIG = defaultConfig("C1");
 
 const NOW = new Date("2026-10-16T12:00:00.000Z"); // Week of 2026-10-12 to 2026-10-19
 
@@ -161,7 +158,7 @@ Deno.test("buildLeaderboard excludes users when all three columns are zero", () 
   assertEquals(board.rows, []);
 });
 
-Deno.test("buildLeaderboard sorts by outstanding desc, then fined desc, then user_id asc", () => {
+Deno.test("buildLeaderboard sorts by period fined desc, repaid desc, outstanding desc, then user_id asc", () => {
   const fines: Fine[] = [
     fine("U_E", 10, "2026-10-14T00:00:00.000Z"), // outstanding 10, fined 10
     fine("U_B", 50, "2026-10-13T00:00:00.000Z"), // outstanding 50, fined 50
@@ -170,6 +167,11 @@ Deno.test("buildLeaderboard sorts by outstanding desc, then fined desc, then use
     fine("U_C", 30, "2026-10-15T00:00:00.000Z"), // outstanding 30, fined 40 (past repayment -10)
     fine("U_D", 10, "2026-10-15T01:00:00.000Z"),
     fine("U_C", 10, "2026-10-15T01:00:00.000Z"),
+    // Equal period fines and repayments: past debt breaks the tie before user ID.
+    fine("U_A_OUT", 20, "2026-10-14T00:00:00.000Z"),
+    fine("U_Z_OUT", 20, "2026-10-14T00:00:00.000Z"),
+    fine("U_Z_OUT", 10, "2026-10-01T00:00:00.000Z"),
+    fine("U_Z_REPAY", 20, "2026-10-14T00:00:00.000Z"),
   ];
   const repayments: Repayment[] = [
     repayment(
@@ -182,6 +184,13 @@ Deno.test("buildLeaderboard sorts by outstanding desc, then fined desc, then use
     repayment(
       "U_C",
       10,
+      "APPROVED",
+      "2026-10-15T02:00:00.000Z",
+      "2026-10-15T03:00:00.000Z",
+    ),
+    repayment(
+      "U_Z_REPAY",
+      5,
       "APPROVED",
       "2026-10-15T02:00:00.000Z",
       "2026-10-15T03:00:00.000Z",
@@ -201,6 +210,9 @@ Deno.test("buildLeaderboard sorts by outstanding desc, then fined desc, then use
     "U_C",
     "U_D",
     "U_A",
+    "U_Z_REPAY",
+    "U_Z_OUT",
+    "U_A_OUT",
     "U_E",
   ]);
 });
@@ -209,8 +221,8 @@ Deno.test("formatLeaderboard returns friendly message on empty board", () => {
   const result = formatLeaderboard({
     label: "Week of 2026-10-12",
     rows: [],
-  });
-  assertEquals(result, "No push-ups recorded for this period 🎉");
+  }, CONFIG);
+  assertEquals(result, "🏆 No criminals detected. Suspiciously punctual team.");
 });
 
 Deno.test("formatLeaderboard renders title, explanatory note, and row lines", () => {
@@ -220,14 +232,15 @@ Deno.test("formatLeaderboard renders title, explanatory note, and row lines", ()
       { user_id: "U123", fined: 30, repaid: 10, outstanding: 20 },
       { user_id: "U456", fined: 20, repaid: 0, outstanding: 20 },
     ],
-  });
+  }, CONFIG);
 
   const expected = [
-    "*Leaderboard — Sprint 2026-10-05 \u2013 2026-10-18*",
-    "_Fined/Repaid are for this period; Outstanding is the current all-time balance._",
+    "🏆 *Push-up Police — Sprint Leaderboard*",
+    "_Sprint 2026-10-05 \u2013 2026-10-18_",
     "",
-    "1. <@U123>  fined 30 · repaid 10 · owes 20",
-    "2. <@U456>  fined 20 · repaid 0 · owes 20",
+    "🥇 <@U123> | Fined: 30 PU | Repaid: 10 PU | Owes: 20 PU",
+    "🥈 <@U456> | Fined: 20 PU | Repaid: 0 PU | Owes: 20 PU",
+    "_Sorted by fines in this period; Owes is all-time balance._",
   ].join("\n");
 
   assertEquals(result, expected);
@@ -272,4 +285,85 @@ Deno.test("buildLeaderboard period bounds are inclusive start, exclusive end for
   assertEquals(row?.repaid, 1);
   // Outstanding is all-time: fined 15 - approved 7
   assertEquals(row?.outstanding, 8);
+});
+
+// Additional behavior coverage retained from the API rewrite.
+const addedFine = (
+  user: string,
+  pushups: number,
+  created_at: string,
+): Fine => ({
+  id: `${user}-${created_at}`,
+  channel_id: "C1",
+  target_user_id: user,
+  issuer_user_id: "UI",
+  pushups,
+  reason: "Late",
+  created_at,
+});
+const addedRepayment = (
+  user: string,
+  pushups: number,
+  decided_at: string,
+): Repayment => ({
+  id: `${user}-${decided_at}`,
+  channel_id: "C1",
+  user_id: user,
+  pushups,
+  evidence_type: "link",
+  evidence: "https://example.com",
+  status: "APPROVED",
+  created_at: decided_at,
+  decided_at,
+});
+
+Deno.test("leaderboard ranks by period fines rather than all-time outstanding", () => {
+  const board = buildLeaderboard("week", NOW, CONFIG, [
+    addedFine("UHIGH_DEBT", 100, "2026-01-01T00:00:00.000Z"),
+    addedFine("UHIGH_DEBT", 1, "2026-10-14T00:00:00.000Z"),
+    addedFine("URECENT", 10, "2026-10-14T00:00:00.000Z"),
+  ], []);
+  assertEquals(board.rows.map((row) => row.user_id), ["URECENT", "UHIGH_DEBT"]);
+});
+
+Deno.test("leaderboard uses all-time balance but period activity", () => {
+  const board = buildLeaderboard("week", NOW, CONFIG, [
+    addedFine("U1", 20, "2026-10-14T00:00:00.000Z"),
+    addedFine("U1", 30, "2026-10-01T00:00:00.000Z"),
+  ], [addedRepayment("U1", 10, "2026-10-15T00:00:00.000Z")]);
+  assertEquals(board.rows, [{
+    user_id: "U1",
+    fined: 20,
+    repaid: 10,
+    outstanding: 40,
+  }]);
+});
+
+Deno.test("formatLeaderboard renders ranks, units, and empty state", () => {
+  const board = {
+    label: "Week of 2026-10-12",
+    rows: [
+      { user_id: "U1", fined: 20, repaid: 10, outstanding: 10 },
+      { user_id: "U2", fined: 10, repaid: 0, outstanding: 10 },
+      { user_id: "U3", fined: 5, repaid: 0, outstanding: 5 },
+      { user_id: "U4", fined: 1, repaid: 0, outstanding: 1 },
+    ],
+  };
+  assertEquals(
+    formatLeaderboard(board, { ...CONFIG, currency_symbol: "⚡" }),
+    [
+      "🏆 *Push-up Police — Weekly Leaderboard*",
+      "_Week of 2026-10-12_",
+      "",
+      "🥇 <@U1> | Fined: 20 ⚡ | Repaid: 10 ⚡ | Owes: 10 ⚡",
+      "🥈 <@U2> | Fined: 10 ⚡ | Repaid: 0 ⚡ | Owes: 10 ⚡",
+      "🥉 <@U3> | Fined: 5 ⚡ | Repaid: 0 ⚡ | Owes: 5 ⚡",
+      "4. <@U4> | Fined: 1 ⚡ | Repaid: 0 ⚡ | Owes: 1 ⚡",
+      "_Sorted by fines in this period; Owes is all-time balance._",
+    ].join("\n"),
+  );
+  assertEquals(
+    formatLeaderboard({ label: "All time", rows: [] }, CONFIG),
+    "🏆 No criminals detected. Suspiciously punctual team.",
+  );
 });

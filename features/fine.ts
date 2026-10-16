@@ -1,57 +1,69 @@
 import { balanceOf, newFine } from "../lib/ledger.ts";
-import { newId, putRecord } from "../lib/store.ts";
+import { fineIssued } from "../lib/messages.ts";
+import { getRecord, putRecord } from "../lib/store.ts";
 import type { Fine, Repayment } from "../lib/types.ts";
 import type { Feature } from "./types.ts";
-import { fail, meta, postMessage, queryChannel } from "./util.ts";
+import { fail, loadConfig, meta, postMessage, queryChannel } from "./util.ts";
 
-const fineView = (ctx: { channel_id: string; user_id: string }) => ({
-  type: "modal",
+const numberValue = (value: string | null | undefined): number | undefined =>
+  value == null || value === "" ? undefined : Number(value);
+
+const fineView = (
+  ctx: { channel_id: string; user_id: string },
+  finePerMinute: number,
+  symbol: string,
+) => ({
+  type: "modal" as const,
   callback_id: "fine_submit",
   private_metadata: meta(ctx),
-  title: { type: "plain_text", text: "Issue Fine" },
-  submit: { type: "plain_text", text: "Issue" },
-  close: { type: "plain_text", text: "Cancel" },
+  title: { type: "plain_text" as const, text: "Issue Fine" },
+  submit: { type: "plain_text" as const, text: "Issue" },
+  close: { type: "plain_text" as const, text: "Cancel" },
   blocks: [
     {
-      type: "input",
+      type: "input" as const,
       block_id: "target",
-      label: { type: "plain_text", text: "Person" },
-      element: { type: "users_select", action_id: "target" },
+      label: { type: "plain_text" as const, text: "Person" },
+      element: { type: "users_select" as const, action_id: "target" },
     },
     {
-      type: "input",
+      type: "input" as const,
       block_id: "late_minutes",
       optional: true,
-      label: { type: "plain_text", text: "Minutes late" },
+      label: {
+        type: "plain_text" as const,
+        text: `Minutes late (${finePerMinute} ${symbol} each)`,
+      },
       element: {
-        type: "number_input",
+        type: "number_input" as const,
         action_id: "late_minutes",
         is_decimal_allowed: false,
       },
     },
     {
-      type: "input",
+      type: "input" as const,
       block_id: "pushups",
       optional: true,
-      label: { type: "plain_text", text: "Push-ups" },
+      label: { type: "plain_text" as const, text: `Fine amount (${symbol})` },
       element: {
-        type: "number_input",
+        type: "number_input" as const,
         action_id: "pushups",
         is_decimal_allowed: false,
       },
     },
     {
-      type: "input",
+      type: "input" as const,
       block_id: "reason",
-      label: { type: "plain_text", text: "Reason" },
+      label: { type: "plain_text" as const, text: "Reason" },
       element: {
-        type: "plain_text_input",
+        type: "plain_text_input" as const,
         action_id: "reason",
         multiline: true,
       },
     },
   ],
 });
+
 async function isChannelMember(
   client: Parameters<Feature["open"]>[0]["client"],
   channel: string,
@@ -60,44 +72,53 @@ async function isChannelMember(
   try {
     let cursor: string | undefined;
     do {
-      const r = await client.conversations.members({ channel, cursor });
-      if (!r.ok) return true;
-      if (r.members?.includes(user)) return true;
-      cursor = r.response_metadata?.next_cursor;
+      const response = await client.conversations.members({ channel, cursor });
+      if (!response.ok) return true;
+      if (response.members?.includes(user)) return true;
+      cursor = response.response_metadata?.next_cursor;
     } while (cursor);
     return false;
   } catch {
     return true;
   }
 }
-// Slack sends null for an empty optional number_input; Number(null) would be 0.
-const numberValue = (value: string | null | undefined): number | undefined =>
-  value == null || value === "" ? undefined : Number(value);
+
 export const features: Feature[] = [{
-  label: "Issue Fine",
+  label: "🚨 Issue Fine",
   actionId: "open_fine",
   async open(ctx) {
-    const r = await ctx.client.views.push({
+    const config = await loadConfig(ctx.client, ctx.channel_id);
+    const response = await ctx.client.views.push({
       trigger_id: ctx.trigger_id,
-      view: fineView(ctx),
+      view: fineView(ctx, config.fine_per_minute, config.currency_symbol),
     });
-    if (!r.ok) throw new Error(`Could not open fine form: ${r.error}`);
+    if (!response.ok) {
+      throw new Error(`Could not open fine form: ${response.error}`);
+    }
   },
   submissions: {
     async fine_submit(ctx) {
+      const id = `fine-${ctx.view.id}`;
+      if (await getRecord<Fine>(ctx.client, "fines", id)) {
+        return { response_action: "clear" };
+      }
       const values = ctx.view.state.values;
       const target = values.target.target.selected_user;
       if (
         !target || !(await isChannelMember(ctx.client, ctx.channel_id, target))
-      ) return fail("target", new Error("That person is not in this channel."));
+      ) {
+        return fail("target", new Error("That person is not in this channel."));
+      }
       try {
+        const config = await loadConfig(ctx.client, ctx.channel_id);
         const fine = newFine({
-          id: newId(),
+          id,
           channel_id: ctx.channel_id,
           target_user_id: target,
           issuer_user_id: ctx.user_id,
           late_minutes: numberValue(values.late_minutes.late_minutes.value),
           pushups: numberValue(values.pushups.pushups.value),
+          per_minute: config.fine_per_minute,
           reason: values.reason.reason.value ?? "",
           now: new Date(),
         });
@@ -110,9 +131,15 @@ export const features: Feature[] = [{
         await postMessage(
           ctx.client,
           ctx.channel_id,
-          `🚨 <@${ctx.user_id}> fined <@${target}> ${fine.pushups} push-ups — ${fine.reason}${
-            fine.late_minutes ? ` (${fine.late_minutes} min late)` : ""
-          }. <@${target}> now owes ${balance.outstanding}.`,
+          fineIssued(config, {
+            issuer: ctx.user_id,
+            target,
+            amount: fine.pushups,
+            reason: fine.reason,
+            lateMinutes: fine.late_minutes,
+            outstanding: balance.outstanding,
+            seed: fine.id,
+          }),
         );
         return { response_action: "clear" };
       } catch (error) {

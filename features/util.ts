@@ -1,5 +1,7 @@
 import type { SlackAPIClient } from "deno-slack-api/types.ts";
-import { queryAll } from "../lib/store.ts";
+import { normalizeConfig } from "../lib/periods.ts";
+import { getRecord, queryAll } from "../lib/store.ts";
+import type { ChannelConfig } from "../lib/types.ts";
 
 // Every modal a feature opens must set private_metadata with this, or police.ts cannot recover the channel/user.
 export const meta = (
@@ -23,13 +25,32 @@ export const queryChannel = <T>(
     names: { "#c": "channel_id" },
   });
 
+// The channel's economy settings with defaults filled in (also for records saved before the economy existed).
+export async function loadConfig(
+  client: SlackAPIClient,
+  channel_id: string,
+): Promise<ChannelConfig> {
+  return normalizeConfig(
+    channel_id,
+    await getRecord<ChannelConfig>(client, "channel_config", channel_id),
+  );
+}
+
+// Announcements never throw: by the time we announce, the record is already saved, so a failed
+// post must not turn into a user-facing error (and a retry). Returns whether the post worked.
 export async function postMessage(
   client: SlackAPIClient,
   channel: string,
   text: string,
-): Promise<void> {
-  const r = await client.chat.postMessage({ channel, text });
-  if (!r.ok) throw new Error(`Could not post to Slack: ${r.error}`);
+): Promise<boolean> {
+  try {
+    const r = await client.chat.postMessage({ channel, text });
+    if (r.ok) return true;
+    console.warn("Could not post to Slack:", r.error);
+  } catch (error) {
+    console.warn("Could not post to Slack:", error);
+  }
+  return false;
 }
 
 // For errors raised from button actions, where there is no input block to attach an error to.
@@ -39,7 +60,11 @@ export async function tellUser(
   user: string,
   text: string,
 ): Promise<void> {
-  await client.chat.postEphemeral({ channel, user, text });
+  try {
+    await client.chat.postEphemeral({ channel, user, text });
+  } catch (error) {
+    console.warn("Could not notify user:", error);
+  }
 }
 
 // View-submission error attached to an input block_id.

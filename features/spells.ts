@@ -1,5 +1,14 @@
 import { newFine } from "../lib/ledger.ts";
-import { getRecord, newId, putRecord } from "../lib/store.ts";
+import {
+  EMPTY_BOARD,
+  esc,
+  spellCast,
+  spellFined,
+  spellLate,
+  spellOnTime,
+  spellWaived,
+} from "../lib/messages.ts";
+import { getRecord, putRecord } from "../lib/store.ts";
 import {
   judgeSpell,
   lateMinutes,
@@ -8,12 +17,18 @@ import {
 } from "../lib/spells.ts";
 import type { Spell } from "../lib/types.ts";
 import type { Feature, FeatureActionContext } from "./types.ts";
-import { fail, meta, postMessage, queryChannel, tellUser } from "./util.ts";
+import {
+  fail,
+  loadConfig,
+  meta,
+  postMessage,
+  queryChannel,
+  tellUser,
+} from "./util.ts";
 
-const spells = "spells";
-const fines = "fines";
-
-function boardView(
+const SPELLS = "spells";
+const FINES = "fines";
+function board(
   ctx: Pick<FeatureActionContext, "channel_id" | "user_id">,
   spells: Spell[],
 ) {
@@ -22,109 +37,112 @@ function boardView(
     10,
   );
   const blocks: Record<string, unknown>[] = active.length === 0
-    ? [{
-      type: "section",
-      text: { type: "mrkdwn", text: "No active spells in this channel." },
-    }]
+    ? [{ type: "section", text: { type: "mrkdwn", text: EMPTY_BOARD } }]
     : active.flatMap((spell) => {
-      const late = lateMinutes(spell, new Date());
       const epoch = Math.floor(new Date(spell.eta).getTime() / 1000);
-      const buttons = spell.user_id === ctx.user_id
-        ? (spell.arrived_at ? [] : [{
-          type: "button",
-          text: { type: "plain_text", text: "I've arrived" },
-          action_id: "spell_arrived",
-          value: spell.id,
-        }])
+      const late = lateMinutes(spell);
+      const state = !spell.arrived_at
+        ? new Date(spell.eta).getTime() > Date.now()
+          ? "🚶 on the way"
+          : `⏰ ETA breached — waiting <@${spell.user_id}> to report arrival`
         : late > 0
-        ? [
-          {
+        ? `⏰ arrived ${late} min late — awaiting judgment`
+        : "✅ arrived on time";
+      const elements: Record<string, unknown>[] =
+        spell.user_id === ctx.user_id && !spell.arrived_at
+          ? [{
             type: "button",
-            text: { type: "plain_text", text: "Waive" },
-            action_id: "spell_waive",
+            text: { type: "plain_text", text: "I've arrived" },
+            action_id: "spell_arrived",
             value: spell.id,
-          },
-          {
-            type: "button",
-            text: { type: "plain_text", text: "Fine" },
-            action_id: "spell_fine",
-            value: spell.id,
-            style: "danger",
-          },
-        ]
-        : [];
+            style: "primary",
+          }]
+          : spell.user_id !== ctx.user_id && spell.arrived_at && late > 0
+          ? [
+            {
+              type: "button",
+              text: { type: "plain_text", text: "🕊️ Waive" },
+              action_id: "spell_waive",
+              value: spell.id,
+            },
+            {
+              type: "button",
+              text: { type: "plain_text", text: "🔨 Fine" },
+              action_id: "spell_fine",
+              value: spell.id,
+              style: "danger",
+            },
+          ]
+          : [];
       return [
         {
           type: "section",
           text: {
             type: "mrkdwn",
-            text:
-              `<@${spell.user_id}> — ${spell.reason}\nETA <!date^${epoch}^{date_short_pretty} {time}|${spell.eta}>${
-                late > 0 ? ` • *${late} min late*` : ""
-              }`,
+            text: `*<@${spell.user_id}>* — ${
+              esc(spell.reason)
+            }\nETA: <!date^${epoch}^{date_short_pretty} {time}|${spell.eta}> · ${state}`,
           },
         },
-        ...(buttons.length === 0
-          ? []
-          : [{ type: "actions", elements: buttons }]),
+        ...(elements.length
+          ? [{ type: "actions", block_id: `spell_${spell.id}`, elements }]
+          : []),
       ];
     });
   return {
     type: "modal",
-    callback_id: "spell_board",
     private_metadata: meta(ctx),
     title: { type: "plain_text", text: "Spell Board" },
     close: { type: "plain_text", text: "Close" },
     blocks,
   };
 }
-
-async function refreshBoard(ctx: FeatureActionContext): Promise<void> {
-  // A failed refresh (modal closed, API blip) must not fail an already-recorded action.
+async function refresh(ctx: FeatureActionContext) {
   try {
-    const view = boardView(
-      ctx,
-      await queryChannel<Spell>(ctx.client, spells, ctx.channel_id),
-    );
-    await ctx.client.views.update({ view_id: ctx.body.view!.id, view });
+    await ctx.client.views.update({
+      view_id: ctx.body.view!.id,
+      view: board(
+        ctx,
+        await queryChannel<Spell>(ctx.client, SPELLS, ctx.channel_id),
+      ),
+    });
   } catch (error) {
     console.warn("Could not refresh Spell Board", error);
   }
 }
-
 async function judge(
   ctx: FeatureActionContext,
-  spellId: string,
+  id: string,
   decision: "WAIVED" | "FINED",
-): Promise<void> {
+) {
   try {
-    const spell = await getRecord<Spell>(ctx.client, spells, spellId);
-    if (!spell) throw new Error("Spell no longer exists");
+    const spell = await getRecord<Spell>(ctx.client, SPELLS, id);
+    if (!spell) throw new Error("Spell no longer exists.");
     const now = new Date();
-    const late = lateMinutes(spell, now);
+    const config = await loadConfig(ctx.client, ctx.channel_id);
     const fineId = `fine-${spell.id}`;
     const judged = judgeSpell(spell, {
+      channel_id: ctx.channel_id,
       judge_id: ctx.user_id,
       decision,
       ...(decision === "FINED" ? { fine_id: fineId } : {}),
       now,
     });
-    // Validate the fine before touching the datastore.
     const fine = decision === "FINED"
       ? newFine({
         id: fineId,
-        channel_id: spell.channel_id,
+        channel_id: ctx.channel_id,
         target_user_id: spell.user_id,
         issuer_user_id: ctx.user_id,
-        late_minutes: late,
+        late_minutes: lateMinutes(spell),
+        per_minute: config.fine_per_minute,
         spell_id: spell.id,
         reason: `Late: ${spell.reason}`.slice(0, 200),
         now,
       })
       : undefined;
-    // Decision first, fine only after we confirmed we won: a losing judge never leaves a fine behind.
-    await putRecord(ctx.client, spells, judged);
-    const saved = await getRecord<Spell>(ctx.client, spells, spell.id);
+    await putRecord(ctx.client, SPELLS, judged);
+    const saved = await getRecord<Spell>(ctx.client, SPELLS, id);
     if (saved?.status !== "JUDGED" || saved.judge_id !== ctx.user_id) {
       await tellUser(
         ctx.client,
@@ -134,21 +152,31 @@ async function judge(
       );
     } else if (fine) {
       try {
-        await putRecord(ctx.client, fines, fine);
+        await putRecord(ctx.client, FINES, fine);
       } catch (error) {
-        await putRecord(ctx.client, spells, spell); // roll the decision back
+        await putRecord(ctx.client, SPELLS, spell);
         throw error;
       }
       await postMessage(
         ctx.client,
         ctx.channel_id,
-        `⚖️ <@${ctx.user_id}> fined <@${spell.user_id}> ${fine.pushups} push-ups for being ${late} min late`,
+        spellFined(config, {
+          judge: ctx.user_id,
+          user: spell.user_id,
+          minutes: lateMinutes(spell),
+          amount: fine.pushups,
+          seed: spell.id,
+        }),
       );
     } else {
       await postMessage(
         ctx.client,
         ctx.channel_id,
-        `⚖️ <@${ctx.user_id}> waived <@${spell.user_id}>'s penalty`,
+        spellWaived({
+          judge: ctx.user_id,
+          user: spell.user_id,
+          seed: spell.id,
+        }),
       );
     }
   } catch (error) {
@@ -159,134 +187,142 @@ async function judge(
       error instanceof Error ? error.message : String(error),
     );
   }
-  await refreshBoard(ctx);
+  await refresh(ctx);
 }
 
-export const features: Feature[] = [{
-  label: "Cast Spell 🪄",
-  actionId: "open_spell",
-  async open(ctx) {
-    const eta = Math.floor((Date.now() + 30 * 60_000) / 1000);
-    const response = await ctx.client.views.push({
-      trigger_id: ctx.trigger_id,
-      view: {
-        type: "modal",
-        callback_id: "spell_submit",
-        private_metadata: meta(ctx),
-        title: { type: "plain_text", text: "Cast Spell" },
-        submit: { type: "plain_text", text: "Cast" },
-        close: { type: "plain_text", text: "Cancel" },
-        blocks: [{
-          type: "input",
-          block_id: "reason",
-          label: { type: "plain_text", text: "Reason" },
-          element: {
-            type: "plain_text_input",
-            action_id: "reason",
-            multiline: true,
-          },
-        }, {
-          type: "input",
-          block_id: "eta",
-          label: { type: "plain_text", text: "Arrival ETA" },
-          element: {
-            type: "datetimepicker",
-            action_id: "eta",
-            initial_date_time: eta,
-          },
-        }],
-      },
-    });
-    if (!response.ok) {
-      throw new Error(`Could not open spell form: ${response.error}`);
-    }
-  },
-  submissions: {
-    async spell_submit(ctx) {
-      try {
-        const values = ctx.view.state.values as Record<
-          string,
-          Record<string, Record<string, unknown>>
-        >;
-        const reason = values.reason.reason.value as string;
-        const epoch = values.eta.eta.selected_date_time as number | null;
-        if (!epoch) return fail("eta", new Error("Arrival ETA is required."));
-        const spell = newSpell({
-          id: newId(),
-          channel_id: ctx.channel_id,
-          user_id: ctx.user_id,
-          reason,
-          eta: new Date(epoch * 1000),
-          now: new Date(),
-        });
-        await putRecord(ctx.client, spells, spell);
-        const eta = Math.floor(new Date(spell.eta).getTime() / 1000);
-        await postMessage(
-          ctx.client,
-          ctx.channel_id,
-          `🪄 <@${ctx.user_id}> cast a spell: ${spell.reason} — ETA <!date^${eta}^{date_short_pretty} {time}|${spell.eta}>.`,
-        );
-        return { response_action: "clear" };
-      } catch (error) {
-        return fail("reason", error);
+export const features: Feature[] = [
+  {
+    label: "🪄 Cast Spell",
+    actionId: "open_spell",
+    async open(ctx) {
+      const response = await ctx.client.views.push({
+        trigger_id: ctx.trigger_id,
+        view: {
+          type: "modal",
+          callback_id: "spell_submit",
+          private_metadata: meta(ctx),
+          title: { type: "plain_text", text: "Cast Spell" },
+          submit: { type: "plain_text", text: "Cast" },
+          close: { type: "plain_text", text: "Cancel" },
+          blocks: [
+            {
+              type: "input",
+              block_id: "reason",
+              label: { type: "plain_text", text: "Reason" },
+              element: {
+                type: "plain_text_input",
+                action_id: "reason",
+                multiline: true,
+              },
+            },
+            {
+              type: "input",
+              block_id: "eta",
+              label: { type: "plain_text", text: "Arrival ETA" },
+              element: {
+                type: "datetimepicker",
+                action_id: "eta",
+                initial_date_time: Math.floor(
+                  (Date.now() + 30 * 60_000) / 1000,
+                ),
+              },
+            },
+          ],
+        },
+      });
+      if (!response.ok) {
+        throw new Error(`Could not open spell form: ${response.error}`);
       }
     },
-  },
-}, {
-  label: "Spell Board",
-  actionId: "open_spell_board",
-  async open(ctx) {
-    const response = await ctx.client.views.push({
-      trigger_id: ctx.trigger_id,
-      view: boardView(
-        ctx,
-        await queryChannel<Spell>(ctx.client, spells, ctx.channel_id),
-      ),
-    });
-    if (!response.ok) {
-      throw new Error(`Could not open Spell Board: ${response.error}`);
-    }
-  },
-  actions: {
-    async spell_arrived(ctx) {
-      try {
-        const spell = await getRecord<Spell>(
-          ctx.client,
-          spells,
-          ctx.body.actions[0].value!,
-        );
-        if (!spell) throw new Error("Spell no longer exists");
-        const saved = reportArrival(spell, ctx.user_id, new Date());
-        await putRecord(ctx.client, spells, saved);
-        const confirmed = await getRecord<Spell>(ctx.client, spells, spell.id);
-        if (confirmed?.status === "COMPLETED") {
+    submissions: {
+      async spell_submit(ctx) {
+        try {
+          const id = `spell-${ctx.view.id}`;
+          if (await getRecord<Spell>(ctx.client, SPELLS, id)) {
+            return { response_action: "clear" };
+          }
+          const reason = ctx.view.state.values.reason.reason.value ?? "";
+          const epoch = ctx.view.state.values.eta.eta.selected_date_time;
+          if (!epoch) return fail("eta", new Error("Arrival ETA is required."));
+          const spell = newSpell({
+            id,
+            channel_id: ctx.channel_id,
+            user_id: ctx.user_id,
+            reason,
+            eta: new Date(epoch * 1000),
+            now: new Date(),
+          });
+          await putRecord(ctx.client, SPELLS, spell);
           await postMessage(
             ctx.client,
             ctx.channel_id,
-            `✅ <@${ctx.user_id}> arrived within ETA — no penalty`,
+            spellCast({
+              user: ctx.user_id,
+              reason: spell.reason,
+              etaEpoch: Math.floor(new Date(spell.eta).getTime() / 1000),
+              etaIso: spell.eta,
+              seed: spell.id,
+            }),
           );
-        } else if (confirmed?.status === "ACTIVE") {
+          return { response_action: "clear" };
+        } catch (error) {
+          return fail("reason", error);
+        }
+      },
+    },
+  },
+  {
+    label: "🔮 Spell Board",
+    actionId: "open_spell_board",
+    async open(ctx) {
+      const response = await ctx.client.views.push({
+        trigger_id: ctx.trigger_id,
+        view: board(
+          ctx,
+          await queryChannel<Spell>(ctx.client, SPELLS, ctx.channel_id),
+        ),
+      });
+      if (!response.ok) {
+        throw new Error(`Could not open Spell Board: ${response.error}`);
+      }
+    },
+    actions: {
+      async spell_arrived(ctx) {
+        try {
+          const id = ctx.body.actions[0]?.value;
+          if (!id) throw new Error("Missing spell ID.");
+          const spell = await getRecord<Spell>(ctx.client, SPELLS, id);
+          if (!spell) throw new Error("Spell no longer exists.");
+          const arrived = reportArrival(spell, ctx.user_id, new Date());
+          await putRecord(ctx.client, SPELLS, arrived);
+          const saved = await getRecord<Spell>(ctx.client, SPELLS, id);
+          if (!saved || saved.arrived_at !== arrived.arrived_at) return;
+          const minutes = lateMinutes(saved);
           await postMessage(
             ctx.client,
             ctx.channel_id,
-            `⏰ <@${ctx.user_id}> arrived late — waiting for a Push-up Judge`,
+            minutes === 0
+              ? spellOnTime({ user: ctx.user_id, seed: saved.id })
+              : spellLate({ user: ctx.user_id, minutes, seed: saved.id }),
+          );
+        } catch (error) {
+          await tellUser(
+            ctx.client,
+            ctx.channel_id,
+            ctx.user_id,
+            error instanceof Error ? error.message : String(error),
           );
         }
-      } catch (error) {
-        await tellUser(
-          ctx.client,
-          ctx.channel_id,
-          ctx.user_id,
-          error instanceof Error ? error.message : String(error),
-        );
-      }
-      await refreshBoard(ctx);
-    },
-    async spell_waive(ctx) {
-      await judge(ctx, ctx.body.actions[0].value!, "WAIVED");
-    },
-    async spell_fine(ctx) {
-      await judge(ctx, ctx.body.actions[0].value!, "FINED");
+        await refresh(ctx);
+      },
+      async spell_waive(ctx) {
+        const id = ctx.body.actions[0]?.value;
+        if (id) await judge(ctx, id, "WAIVED");
+      },
+      async spell_fine(ctx) {
+        const id = ctx.body.actions[0]?.value;
+        if (id) await judge(ctx, id, "FINED");
+      },
     },
   },
-}];
+];

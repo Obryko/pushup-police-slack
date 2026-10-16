@@ -1,5 +1,8 @@
+import { toUnits } from "./economy.ts";
 import {
+  type ChannelConfig,
   type EvidenceType,
+  type Exercise,
   type Fine,
   PUSHUPS_PER_MINUTE,
   type Repayment,
@@ -15,6 +18,7 @@ type NewFineInput = {
   reason: string;
   pushups?: number;
   late_minutes?: number;
+  per_minute?: number;
   spell_id?: string;
   now: Date;
 };
@@ -23,7 +27,9 @@ type NewRepaymentInput = {
   id: string;
   channel_id: string;
   user_id: string;
-  pushups: number;
+  exercise: Exercise;
+  quantity: number;
+  config: ChannelConfig;
   evidence_type: EvidenceType;
   evidence: string;
   fines: Fine[];
@@ -33,6 +39,7 @@ type NewRepaymentInput = {
 
 type RepaymentDecision = {
   reviewer_id: string;
+  channel_id: string;
   decision: "APPROVE" | "REJECT";
   comment?: string;
   fines: Fine[];
@@ -45,7 +52,7 @@ export function validatePushups(n: unknown): number {
     typeof n !== "number" || !Number.isSafeInteger(n) || n <= 0 ||
     n > MAX_PUSHUPS
   ) {
-    throw new Error("Push-ups must be a positive whole number up to 10000.");
+    throw new Error("Amount must be positive whole number up to 10000.");
   }
   return n;
 }
@@ -59,22 +66,20 @@ export function newFine(i: NewFineInput): Fine {
   if (i.issuer_user_id === i.target_user_id) {
     throw new Error("You cannot fine yourself.");
   }
-
   const reason = i.reason.trim();
   if (!reason || reason.length > 200) {
-    throw new Error("Reason must be between 1 and 200 characters.");
+    throw new Error("Reason must be 1 to 200 characters.");
   }
-
   if (
     hasLateMinutes &&
     (!Number.isSafeInteger(i.late_minutes) || i.late_minutes! <= 0)
   ) {
     throw new Error("Late minutes must be a positive whole number.");
   }
+  const perMinute = i.per_minute ?? PUSHUPS_PER_MINUTE;
   const pushups = hasLateMinutes
-    ? validatePushups(i.late_minutes! * PUSHUPS_PER_MINUTE)
+    ? validatePushups(i.late_minutes! * perMinute)
     : validatePushups(i.pushups);
-
   return {
     id: i.id,
     channel_id: i.channel_id,
@@ -93,21 +98,19 @@ export function balanceOf(
   fines: Fine[],
   repayments: Repayment[],
 ) {
-  const fined = fines
-    .filter((fine) => fine.target_user_id === user_id)
+  const fined = fines.filter((fine) => fine.target_user_id === user_id)
     .reduce((total, fine) => total + fine.pushups, 0);
   const repaid = repayments
     .filter((repayment) =>
       repayment.user_id === user_id && repayment.status === "APPROVED"
     )
     .reduce((total, repayment) => total + repayment.pushups, 0);
-  return { fined, repaid, outstanding: fined - repaid };
+  return { fined, repaid, outstanding: Math.max(0, fined - repaid) };
 }
 
 export function newRepayment(i: NewRepaymentInput): Repayment {
-  const pushups = validatePushups(i.pushups);
+  const pushups = validatePushups(toUnits(i.config, i.exercise, i.quantity));
   validateEvidence(i.evidence_type, i.evidence, i.user_id);
-
   const outstanding = balanceOf(i.user_id, i.fines, i.repayments).outstanding;
   const pending = i.repayments
     .filter((repayment) =>
@@ -117,12 +120,13 @@ export function newRepayment(i: NewRepaymentInput): Repayment {
   if (pushups > outstanding - pending) {
     throw new Error("Repayment cannot exceed outstanding debt.");
   }
-
   return {
     id: i.id,
     channel_id: i.channel_id,
     user_id: i.user_id,
     pushups,
+    exercise: i.exercise,
+    quantity: i.quantity,
     evidence_type: i.evidence_type,
     evidence: i.evidence,
     status: "PENDING",
@@ -131,13 +135,15 @@ export function newRepayment(i: NewRepaymentInput): Repayment {
 }
 
 export function decideRepayment(r: Repayment, d: RepaymentDecision): Repayment {
+  if (r.channel_id !== d.channel_id) {
+    throw new Error("Repayment channel does not match.");
+  }
   if (r.status !== "PENDING") {
     throw new Error("This repayment has already been decided.");
   }
   if (d.reviewer_id === r.user_id) {
     throw new Error("You cannot review your own repayment.");
   }
-
   const comment = d.comment?.trim();
   if (d.decision === "REJECT" && !comment) {
     throw new Error("A rejection comment is required.");
@@ -148,13 +154,12 @@ export function decideRepayment(r: Repayment, d: RepaymentDecision): Repayment {
   ) {
     throw new Error("Approval would exceed outstanding debt.");
   }
-
   return {
     ...r,
     status: d.decision === "APPROVE" ? "APPROVED" : "REJECTED",
     reviewer_id: d.reviewer_id,
     decided_at: d.now.toISOString(),
-    ...(d.comment === undefined ? {} : { comment }),
+    ...(comment === undefined ? {} : { comment }),
   };
 }
 
@@ -169,7 +174,6 @@ function validateEvidence(
     }
     return;
   }
-
   try {
     const url = new URL(evidence);
     if (url.protocol !== "http:" && url.protocol !== "https:") {

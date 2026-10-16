@@ -1,3 +1,4 @@
+import { DEFAULT_ECONOMY } from "./economy.ts";
 import {
   type ChannelConfig,
   DEFAULT_SPRINT_DAYS,
@@ -23,7 +24,16 @@ export function defaultConfig(channel_id: string): ChannelConfig {
     channel_id,
     sprint_start: DEFAULT_SPRINT_START,
     sprint_length_days: DEFAULT_SPRINT_DAYS,
+    ...DEFAULT_ECONOMY,
   };
+}
+
+// Stored records from before the economy existed lack its fields; fill them with defaults.
+export function normalizeConfig(
+  channel_id: string,
+  stored?: Partial<ChannelConfig>,
+): ChannelConfig {
+  return { ...defaultConfig(channel_id), ...stored };
 }
 
 export function validateSprintConfig(

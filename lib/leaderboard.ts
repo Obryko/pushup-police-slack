@@ -1,3 +1,4 @@
+import { fmt } from "./economy.ts";
 import { periodRange } from "./periods.ts";
 import type {
   ChannelConfig,
@@ -18,11 +19,9 @@ function inRange(
   start: Date | null,
   end: Date | null,
 ): boolean {
-  if (start === null || end === null) {
-    return true;
-  }
-  const t = new Date(isoString).getTime();
-  return t >= start.getTime() && t < end.getTime();
+  if (start === null || end === null) return true;
+  const time = new Date(isoString).getTime();
+  return time >= start.getTime() && time < end.getTime();
 }
 
 export function buildLeaderboard(
@@ -33,19 +32,14 @@ export function buildLeaderboard(
   repayments: Repayment[],
 ): { label: string; rows: LeaderboardRow[] } {
   const { start, end, label } = periodRange(period, now, config);
-
-  const userStats = new Map<
-    string,
-    {
-      periodFined: number;
-      periodRepaid: number;
-      allTimeFined: number;
-      allTimeRepaid: number;
-    }
-  >();
-
-  function getUser(userId: string) {
-    let stats = userStats.get(userId);
+  const users = new Map<string, {
+    periodFined: number;
+    periodRepaid: number;
+    allTimeFined: number;
+    allTimeRepaid: number;
+  }>();
+  const getUser = (userId: string) => {
+    let stats = users.get(userId);
     if (!stats) {
       stats = {
         periodFined: 0,
@@ -53,84 +47,69 @@ export function buildLeaderboard(
         allTimeFined: 0,
         allTimeRepaid: 0,
       };
-      userStats.set(userId, stats);
+      users.set(userId, stats);
     }
     return stats;
-  }
+  };
 
-  for (const f of fines) {
-    const stats = getUser(f.target_user_id);
-    stats.allTimeFined += f.pushups;
-    if (inRange(f.created_at, start, end)) {
-      stats.periodFined += f.pushups;
+  for (const fine of fines) {
+    const stats = getUser(fine.target_user_id);
+    stats.allTimeFined += fine.pushups;
+    if (inRange(fine.created_at, start, end)) stats.periodFined += fine.pushups;
+  }
+  for (const repayment of repayments) {
+    if (repayment.status !== "APPROVED") continue;
+    const stats = getUser(repayment.user_id);
+    stats.allTimeRepaid += repayment.pushups;
+    if (repayment.decided_at && inRange(repayment.decided_at, start, end)) {
+      stats.periodRepaid += repayment.pushups;
     }
   }
 
-  for (const r of repayments) {
-    if (r.status !== "APPROVED") {
-      continue;
-    }
-    const stats = getUser(r.user_id);
-    stats.allTimeRepaid += r.pushups;
-    const inPeriod = r.decided_at
-      ? inRange(r.decided_at, start, end)
-      : (start === null && end === null);
-    if (inPeriod) {
-      stats.periodRepaid += r.pushups;
-    }
-  }
-
-  const rows: LeaderboardRow[] = [];
-  for (const [userId, stats] of userStats) {
-    const outstanding = stats.allTimeFined - stats.allTimeRepaid;
-    if (
-      stats.periodFined !== 0 ||
-      stats.periodRepaid !== 0 ||
-      outstanding !== 0
-    ) {
-      rows.push({
-        user_id: userId,
+  const rows = [...users.entries()].flatMap(([user_id, stats]) => {
+    const outstanding = Math.max(0, stats.allTimeFined - stats.allTimeRepaid);
+    return stats.periodFined || stats.periodRepaid || outstanding
+      ? [{
+        user_id,
         fined: stats.periodFined,
         repaid: stats.periodRepaid,
         outstanding,
-      });
-    }
-  }
-
-  rows.sort((a, b) => {
-    if (b.outstanding !== a.outstanding) {
-      return b.outstanding - a.outstanding;
-    }
-    if (b.fined !== a.fined) {
-      return b.fined - a.fined;
-    }
-    if (a.user_id < b.user_id) return -1;
-    if (a.user_id > b.user_id) return 1;
-    return 0;
+      }]
+      : [];
   });
-
+  rows.sort((a, b) =>
+    b.fined - a.fined || b.repaid - a.repaid ||
+    b.outstanding - a.outstanding || a.user_id.localeCompare(b.user_id)
+  );
   return { label, rows };
 }
 
-export function formatLeaderboard(board: {
-  label: string;
-  rows: LeaderboardRow[];
-}): string {
+function titleFor(label: string): string {
+  if (label.startsWith("Week")) return "Weekly";
+  if (label.startsWith("Sprint")) return "Sprint";
+  if (label.startsWith("Q")) return "Quarterly";
+  return "All-time";
+}
+
+export function formatLeaderboard(
+  board: { label: string; rows: LeaderboardRow[] },
+  config: Pick<ChannelConfig, "currency_symbol">,
+): string {
   if (board.rows.length === 0) {
-    return "No push-ups recorded for this period 🎉";
+    return "🏆 No criminals detected. Suspiciously punctual team.";
   }
-
-  const lines = [
-    `*Leaderboard — ${board.label}*`,
-    "_Fined/Repaid are for this period; Outstanding is the current all-time balance._",
+  const ranks = ["🥇", "🥈", "🥉"];
+  return [
+    `🏆 *Push-up Police — ${titleFor(board.label)} Leaderboard*`,
+    `_${board.label}_`,
     "",
-    ...board.rows.map(
-      (row, idx) =>
-        `${
-          idx + 1
-        }. <@${row.user_id}>  fined ${row.fined} · repaid ${row.repaid} · owes ${row.outstanding}`,
+    ...board.rows.map((row, index) =>
+      `${ranks[index] ?? `${index + 1}.`} <@${row.user_id}> | Fined: ${
+        fmt(config, row.fined)
+      } | Repaid: ${fmt(config, row.repaid)} | Owes: ${
+        fmt(config, row.outstanding)
+      }`
     ),
-  ];
-
-  return lines.join("\n");
+    "_Sorted by fines in this period; Owes is all-time balance._",
+  ].join("\n");
 }

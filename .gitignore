@@ -2,3 +2,5 @@
 .slack/apps.dev.json
 .env
 .DS_Store
+
+:memory:.ses

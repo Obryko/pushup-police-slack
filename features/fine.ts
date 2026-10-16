@@ -92,10 +92,18 @@ export const features: Feature[] = [{
       }
       const values = ctx.view.state.values;
       const target = values.target.target.selected_user;
-      if (
-        !target || !(await isChannelMember(ctx.client, ctx.channel_id, target))
-      ) {
-        return fail("target", new Error("That person is not in this channel."));
+      try {
+        if (
+          !target ||
+          !(await isChannelMember(ctx.client, ctx.channel_id, target))
+        ) {
+          return fail(
+            "target",
+            new Error("That person is not in this channel."),
+          );
+        }
+      } catch (error) {
+        return fail("target", error);
       }
       try {
         const config = await loadConfig(ctx.client, ctx.channel_id);

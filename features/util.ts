@@ -73,7 +73,11 @@ export const fail = (block_id: string, e: unknown) => ({
   errors: { [block_id]: e instanceof Error ? e.message : String(e) },
 });
 
-// Fails open: if Slack can't tell us (missing scope, API error) the check is skipped.
+export const MEMBERSHIP_UNVERIFIED =
+  "🕵️ Couldn't verify channel membership right now. Try again in a moment.";
+
+// True/false when Slack answers; throws MEMBERSHIP_UNVERIFIED when it can't, so a failed
+// lookup is never mistaken for "is a member".
 export async function isChannelMember(
   client: SlackAPIClient,
   channel: string,
@@ -83,12 +87,13 @@ export async function isChannelMember(
     let cursor: string | undefined;
     do {
       const response = await client.conversations.members({ channel, cursor });
-      if (!response.ok) return true;
+      if (!response.ok) throw new Error(response.error);
       if (response.members?.includes(user)) return true;
       cursor = response.response_metadata?.next_cursor;
     } while (cursor);
     return false;
-  } catch {
-    return true;
+  } catch (error) {
+    console.warn("Could not verify channel membership:", error);
+    throw new Error(MEMBERSHIP_UNVERIFIED);
   }
 }

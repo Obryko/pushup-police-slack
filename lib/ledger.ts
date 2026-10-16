@@ -187,3 +187,18 @@ export function validateEvidence(
     throw new Error("Evidence must be a valid HTTP or HTTPS URL.");
   }
 }
+
+export const REVIEW_PAGE_SIZE = 8;
+
+// Pending repayments someone else can review, oldest first so nothing waits forever.
+export function reviewQueue(
+  repayments: Repayment[],
+  user_id: string,
+): Repayment[] {
+  return repayments
+    .filter((r) => r.status === "PENDING" && r.user_id !== user_id)
+    .sort((a, b) =>
+      Date.parse(a.created_at) - Date.parse(b.created_at) ||
+      a.id.localeCompare(b.id)
+    );
+}

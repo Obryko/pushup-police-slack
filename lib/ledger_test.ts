@@ -5,6 +5,7 @@ import {
   MAX_AMOUNT,
   newFine,
   newRepayment,
+  reviewQueue,
   validatePushups,
 } from "./ledger.ts";
 
@@ -461,4 +462,24 @@ Deno.test("amount cap clears the largest valid rate-derived fines and repayments
   );
   assertThrows(() => fine({ pushups: MAX_AMOUNT + 1 }), Error, "up to");
   assertEquals(fine({ pushups: MAX_AMOUNT }).pushups, MAX_AMOUNT);
+});
+
+Deno.test("reviewQueue lists every pending case of others, oldest first", () => {
+  const at = (n: number) => new Date(Date.UTC(2026, 9, 1, 0, n)).toISOString();
+  const rs = [
+    ...Array.from(
+      { length: 12 },
+      (_, i) =>
+        repayment({
+          id: `R${String(i).padStart(2, "0")}`,
+          created_at: at(12 - i),
+        }),
+    ),
+    repayment({ id: "mine", user_id: "UME", created_at: at(0) }),
+    repayment({ id: "done", status: "APPROVED", created_at: at(0) }),
+  ];
+  const queue = reviewQueue(rs, "UME");
+  assertEquals(queue.length, 12);
+  assertEquals(queue[0].id, "R11");
+  assertEquals(queue[11].id, "R00");
 });

@@ -2,6 +2,8 @@ import {
   balanceOf,
   decideRepayment,
   newRepayment,
+  REVIEW_PAGE_SIZE,
+  reviewQueue,
   validateEvidence,
 } from "../lib/ledger.ts";
 import {
@@ -41,8 +43,6 @@ const exercises: { exercise: Exercise; label: string }[] = [
   { exercise: "situps", label: "🔥 Sit-ups" },
   { exercise: "running", label: "🏃 Running (km)" },
 ];
-const pending = (rs: Repayment[], user: string) =>
-  rs.filter((r) => r.status === "PENDING" && r.user_id !== user).slice(0, 10);
 const age = (created: string) => {
   const minutes = Math.max(
     0,
@@ -127,50 +127,98 @@ const form = (
     },
   ],
 });
+// The page offset lives in private_metadata so Next/Previous and decisions redraw the same page.
+const reviewOffset = (view: { private_metadata?: string } | undefined) => {
+  try {
+    const o = JSON.parse(view?.private_metadata ?? "{}").offset;
+    return Number.isSafeInteger(o) && o > 0 ? o : 0;
+  } catch {
+    return 0;
+  }
+};
 const review = (
   ctx: { channel_id: string; user_id: string },
   config: Awaited<ReturnType<typeof loadConfig>>,
   rs: Repayment[],
+  requested = 0,
 ) => {
-  const cases = pending(rs, ctx.user_id);
+  const queue = reviewQueue(rs, ctx.user_id);
+  // Clamp so the page still exists after decisions shrink the queue.
+  const offset = Math.min(
+    requested,
+    Math.floor(Math.max(0, queue.length - 1) / REVIEW_PAGE_SIZE) *
+      REVIEW_PAGE_SIZE,
+  );
+  const cases = queue.slice(offset, offset + REVIEW_PAGE_SIZE);
+  const nav: Record<string, unknown>[] = [
+    ...(offset > 0
+      ? [{
+        type: "button",
+        text: { type: "plain_text", text: "‹ Previous" },
+        action_id: "review_prev",
+        value: String(offset - REVIEW_PAGE_SIZE),
+      }]
+      : []),
+    ...(offset + REVIEW_PAGE_SIZE < queue.length
+      ? [{
+        type: "button",
+        text: { type: "plain_text", text: "Next ›" },
+        action_id: "review_next",
+        value: String(offset + REVIEW_PAGE_SIZE),
+      }]
+      : []),
+  ];
+  const blocks: Record<string, unknown>[] = cases.length === 0
+    ? [{ type: "section", text: { type: "mrkdwn", text: EMPTY_REVIEW } }]
+    : cases.flatMap((r) => [
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: `*<@${r.user_id}>* — ${repaymentText(config, r)}\nEvidence: ${
+            evidence(r)
+          } · ${age(r.created_at)}`,
+        },
+      },
+      {
+        type: "actions",
+        block_id: `review_${r.id}`,
+        elements: [
+          {
+            type: "button",
+            text: { type: "plain_text", text: "Approve" },
+            action_id: "repayment_approve",
+            value: r.id,
+            style: "primary",
+          },
+          {
+            type: "button",
+            text: { type: "plain_text", text: "Reject" },
+            action_id: "repayment_reject",
+            value: r.id,
+            style: "danger",
+          },
+        ],
+      },
+    ]);
+  if (queue.length > REVIEW_PAGE_SIZE) {
+    if (nav.length) blocks.push({ type: "actions", elements: nav });
+    blocks.push({
+      type: "context",
+      elements: [{
+        type: "mrkdwn",
+        text: `Cases ${offset + 1}–${
+          offset + cases.length
+        } of ${queue.length}, oldest first`,
+      }],
+    });
+  }
   return {
     type: "modal",
-    private_metadata: meta(ctx),
+    private_metadata: meta(ctx, { offset }),
     title: { type: "plain_text", text: "Review Cases" },
     close: { type: "plain_text", text: "Close" },
-    blocks: cases.length === 0
-      ? [{ type: "section", text: { type: "mrkdwn", text: EMPTY_REVIEW } }]
-      : cases.flatMap((r) => [
-        {
-          type: "section",
-          text: {
-            type: "mrkdwn",
-            text: `*<@${r.user_id}>* — ${repaymentText(config, r)}\nEvidence: ${
-              evidence(r)
-            } · ${age(r.created_at)}`,
-          },
-        },
-        {
-          type: "actions",
-          block_id: `review_${r.id}`,
-          elements: [
-            {
-              type: "button",
-              text: { type: "plain_text", text: "Approve" },
-              action_id: "repayment_approve",
-              value: r.id,
-              style: "primary",
-            },
-            {
-              type: "button",
-              text: { type: "plain_text", text: "Reject" },
-              action_id: "repayment_reject",
-              value: r.id,
-              style: "danger",
-            },
-          ],
-        },
-      ]),
+    blocks,
   };
 };
 const rejection = (
@@ -223,7 +271,10 @@ async function decide(
     ? saved
     : undefined;
 }
-async function refresh(ctx: FeatureActionContext) {
+async function refresh(
+  ctx: FeatureActionContext,
+  offset = reviewOffset(ctx.body.view),
+) {
   try {
     const [config, repayments] = await Promise.all([
       loadConfig(ctx.client, ctx.channel_id),
@@ -231,7 +282,7 @@ async function refresh(ctx: FeatureActionContext) {
     ]);
     await ctx.client.views.update({
       view_id: ctx.body.view!.id,
-      view: review(ctx, config, repayments),
+      view: review(ctx, config, repayments, offset),
     });
   } catch (error) {
     console.warn("Could not refresh repayment list", error);
@@ -352,6 +403,18 @@ export const features: Feature[] = [
       }
     },
     actions: {
+      async review_prev(ctx) {
+        await refresh(
+          ctx,
+          Math.max(0, Number(ctx.body.actions[0]?.value) || 0),
+        );
+      },
+      async review_next(ctx) {
+        await refresh(
+          ctx,
+          Math.max(0, Number(ctx.body.actions[0]?.value) || 0),
+        );
+      },
       async repayment_approve(ctx) {
         try {
           const id = ctx.body.actions[0]?.value;

@@ -55,6 +55,8 @@ Settings.
   Board, and only the minutes **over ETA** are charged. Nobody can fine a spell
   before the creator reports arrival (a missed ETA just shows "waiting for
   arrival").
+- Review Cases: pending repayments of others, oldest first, 8 per page with ‹
+  Previous / Next › buttons.
 - Repayment: pick an exercise, enter the amount, add evidence. Someone else
   approves, or rejects with a comment. Photo/video evidence is a **link**; a
   witness must be someone other than the submitter.
@@ -104,8 +106,9 @@ datastores/ fines, repayments, spells, channel_config
   arrival can't be fined; there is no scheduler.
 - Aggregation reads all of a channel's records; fine for a team, not for
   millions of rows.
-- Member check on Issue Fine needs `channels:read`/`groups:read`; if the API
-  call fails the check is skipped.
+- Membership checks (fine targets, repayment witnesses) need
+  `channels:read`/`groups:read`. If Slack can't answer, the action is refused
+  with "Couldn't verify channel membership" rather than skipped.
 - Anyone in the channel can change the economy (by design, no admin roles).
 
 ## Manual Slack checks
@@ -116,8 +119,10 @@ validation errors land on the right field, announcement posted); Issue Fine with
 a custom rate; Repay with each exercise (hint, step error, "🏃 2 km running = 20
 PU" in announcement and review list); repayment errors appear under the right
 field (exercise, amount, URL, witness); witness ≠ submitter and in the channel;
-Spell Board tabs/paging with 11+ spells and a second user judging; reviewing
-someone else's case only; double-clicking Submit creates one record; Spell flow
-(on-time arrival, late arrival, judge buttons only after arrival, creator can't
-judge); all four leaderboard periods; user text such as `@channel` or `<!here>`
-in reasons/comments renders as plain text.
+Spell Board tabs/paging with 11+ spells and a second user judging; Review Cases
+paging with 9+ pending cases (approve on page 2 keeps you on a valid page); a
+fine or witness for someone outside the channel is refused; reviewing someone
+else's case only; double-clicking Submit creates one record; Spell flow (on-time
+arrival, late arrival, judge buttons only after arrival, creator can't judge);
+all four leaderboard periods; user text such as `@channel` or `<!here>` in
+reasons/comments renders as plain text.

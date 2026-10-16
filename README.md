@@ -29,6 +29,16 @@ slack deploy
 slack trigger create --trigger-def triggers/start.ts   # once per deployed app
 ```
 
+### Deploy from GitHub Actions
+
+`.github/workflows/ci.yml` runs `deno task check` on every PR and push to
+`main`. To deploy from CI (Actions → CI → Run workflow → tick _deploy_):
+
+1. Deploy once locally with `slack deploy` and note the app and team IDs in
+   `.slack/apps.json`.
+2. In the repo settings add variables `SLACK_APP_ID` and `SLACK_TEAM_ID`, and a
+   secret `SLACK_SERVICE_TOKEN` (create it yourself with `slack auth token`).
+
 ## Use it
 
 The link opens a menu with: **Issue Fine**, **Check Balance**, **Submit
@@ -48,7 +58,7 @@ Leaderboard**, **Configure Sprint**.
 
 ```sh
 deno task check     # fmt --check, lint, type-check, tests
-deno test           # tests only (51)
+deno test           # tests only (52)
 ```
 
 Tests cover the pure rules in `lib/` (fine maths, balance, approve/reject,
